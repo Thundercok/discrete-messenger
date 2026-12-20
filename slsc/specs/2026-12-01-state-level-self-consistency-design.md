@@ -189,7 +189,7 @@ thành phần.
 - Bốn quyết định đã chốt của brief.
 - Thứ tự deliverable: lit review → Formal Spec v0.1 → tính chất hình thức → prototype → giao thức thực nghiệm. Cổng thí
   nghiệm thử (7.1) được chạy sớm hơn prototype đầy đủ vì nó quyết định có làm tiếp hay không.
-- Bắt đầu làm thật sau 2026-12-15 và sau khi `bounded-reasoning-harness` xong.
+- Bắt đầu làm thật sau 2027-01-01 và sau khi `bounded-reasoning-harness` xong.
 
 ## 9. Để lại cho người làm
 

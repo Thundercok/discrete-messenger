@@ -3,7 +3,7 @@
 > Chuyển nguyên văn từ `~/github/BACKLOG.md` ngày 2026-12-01, lúc tạo repo. Đây là đề bài, chưa phải spec.
 
 - **Ghi ngày:** 2026-12-01
-- **Mở khi:** sau EACL 2027 SRW (hạn 2026-12-15) và sau khi `bounded-reasoning-harness` xong (2026-12-05).
+- **Mở khi:** sau 2027-01-01 (EACL 2027 SRW hạn 2026-12-15) và sau khi `bounded-reasoning-harness` xong (2026-12-05).
 - **Repo dự kiến:** `~/github/state-centric-reasoning` (repo mới; không đặt trong harness hay multi-step, lý do bên dưới).
 - **Tên đề tài tạm:** *An Extensible State-Transition Computational Substrate for Efficient and Reliable LLM Reasoning.*
   "SCCR" là tên tạm, không phải thuật ngữ có sẵn.
