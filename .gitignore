@@ -66,3 +66,4 @@ data/gsm_plus_v1/
 # Local secrets and re-downloadable data
 .env
 data/
+audit/
