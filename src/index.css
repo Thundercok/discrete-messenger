@@ -1,0 +1,17 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-mono-stack: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", "Fira Code", Menlo, Consolas, "Liberation Mono", monospace;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-mono-stack);
+  }
+}

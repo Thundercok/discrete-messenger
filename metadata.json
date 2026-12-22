@@ -1,0 +1,5 @@
+{
+  "name": "Local",
+  "description": "A quiet terminal-log web messenger for coders.",
+  "requestFramePermissions": []
+}
