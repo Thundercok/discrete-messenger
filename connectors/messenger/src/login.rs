@@ -355,14 +355,14 @@ fn pick_chrome(
         }
         return Ok(p);
     }
-    if let Some(app) = MAC_BROWSERS.iter().find(|a| exists(Path::new(a))) {
-        return Ok(app.into());
-    }
     if let Some(p) = std::env::split_paths(&path)
         .flat_map(|d| PATH_BROWSERS.iter().map(move |n| d.join(n)))
         .find(|p| exists(p))
     {
         return Ok(p);
+    }
+    if let Some(app) = MAC_BROWSERS.iter().find(|a| exists(Path::new(a))) {
+        return Ok(app.into());
     }
     bail!(
         "sign-in needs Google Chrome or Chromium, and none was found (looked for {} in \
@@ -428,10 +428,12 @@ mod tests {
             p.starts_with("/Applications/Chromium.app") || p == Path::new("/b/chromium")
         })
         .unwrap();
-        assert!(
-            mac.starts_with("/Applications/Chromium.app"),
-            "the app bundle comes first"
-        );
+        assert_eq!(mac, Path::new("/b/chromium"), "PATH comes first");
+        let only_app = pick_chrome(None, "/b".into(), |p| {
+            p.starts_with("/Applications/Chromium.app")
+        })
+        .unwrap();
+        assert!(only_app.starts_with("/Applications/Chromium.app"));
     }
 
     fn c(name: &str, value: &str, domain: &str) -> Value {
