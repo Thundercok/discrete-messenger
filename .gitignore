@@ -1,0 +1,39 @@
+# OS & Editors
+.DS_Store
+*.swp
+*.swo
+
+# Python
+.venv/
+synapse-venv/
+__pycache__/
+*.py[cod]
+
+# Rust
+tui/target/
+connectors/*/target/
+
+# Bridge binaries, runtime data, logs & secrets
+bridge/bin/
+bridge/imessage-src/
+bridge/imessage/
+bridge/synapse/data/
+bridge/synapse/homeserver.yaml
+bridge/synapse/*.key
+bridge/meta/config.yaml
+bridge/meta/registration.yaml
+bridge/meta/logs/
+bridge/zalo/config.yaml
+bridge/zalo/registration.yaml
+bridge/zalo/state/
+bridge/zalo/logs/
+bridge/zalo/mautrix-zalo
+bridge/zalo/sidecar/node_modules/
+bridge/iamb-config/
+*.db
+*.db-*
+*.db.bak
+*.log
+*.log.*
+*.pid
+bridge/meta/login_room_id

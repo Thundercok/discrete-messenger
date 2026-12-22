@@ -1,0 +1,319 @@
+#!/bin/zsh
+set -euo pipefail
+
+ROOT="${0:A:h}"
+SELF="$0"
+# Run through PATH (a symlink in ~/.local/bin, say): hints show the name typed, not its full path.
+if [[ "$SELF" == */* && "$(whence -p -- "${SELF:t}" 2>/dev/null)" == "$SELF" ]]; then
+  SELF="${SELF:t}"
+fi
+BRIDGE="$ROOT/bridge"
+TUI_BIN="$ROOT/tui/target/release/messenger-tui"
+
+# Rebuild whenever cargo is present: cargo's incremental check is near-free when the binary is
+# current, and a binary left over from an older checkout may lack newer flags (e.g. --direct).
+# Without cargo, an existing binary is used as is.
+ensure_built() {
+  local bin="$1" manifest="$2"
+  if command -v cargo >/dev/null 2>&1; then
+    if [[ ! -x "$bin" ]]; then
+      echo "aio-messenger: building ${bin:t} (the first build can take several minutes)..." >&2
+    fi
+    # Build from the crate's directory so rustup applies its rust-toolchain.toml; with
+    # --manifest-path alone rustup picks the toolchain from the caller's directory.
+    # Only a build that does something is shown: the "Finished" line of a no-op build would
+    # be left above the docked TUI on every start. A failed build still fails (pipefail).
+    (cd "${manifest:h}" && cargo build --release 2>&1) | sed '/^ *Finished /d' >&2
+  elif [[ ! -x "$bin" ]]; then
+    echo "aio-messenger: Rust's cargo is needed to build ${bin:t}; install it from https://rustup.rs" >&2
+    exit 1
+  fi
+}
+
+# The connector pins Rust 1.100 (connectors/messenger/rust-toolchain.toml). rustup fetches
+# it by itself; a plain rustc older than that fails deep inside cargo, so say it up front.
+check_connector_rust() {
+  command -v rustup >/dev/null 2>&1 && return 0
+  command -v rustc >/dev/null 2>&1 || return 0
+  local v minor
+  v=${${(s: :)$(rustc --version 2>/dev/null)}[2]:-}
+  minor=${${(s:.:)v}[2]:-0}
+  if [[ "${${(s:.:)v}[1]:-0}" == 1 && "$minor" == <-> ]] && (( minor < 100 )); then
+    echo "aio-messenger: the Messenger connector needs Rust 1.100 or newer; rustc here is $v." >&2
+    echo "  Upgrade Rust (or install rustup, which reads rust-toolchain.toml), then run again." >&2
+    exit 1
+  fi
+}
+
+session_file() {
+  print -r -- "${AIO_MESSENGER_SESSION:-${XDG_CONFIG_HOME:-$HOME/.config}/aio/messenger/session.json}"
+}
+
+connector_log() {
+  print -r -- "${AIO_CONNECTOR_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/aio/messenger-connector.log}"
+}
+
+matrix_ready() {
+  [[ -x "$BRIDGE/synapse-venv/bin/python" && -f "$BRIDGE/synapse/homeserver.yaml" \
+    && -x "$BRIDGE/bin/mautrix-meta" && -f "$BRIDGE/meta/config.yaml" ]]
+}
+
+# What a bug report needs, without cookies or message text.
+direct_doctor() {
+  local bin="$1" sf log perms verdict
+  echo "checkout:  $(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo 'not a git checkout')"
+  # The connector's own pinned toolchain, which may differ from the default one.
+  echo "rustc:     $( (cd "$CONNECTOR_DIR" && rustc --version) 2>/dev/null || echo 'not found') (for the connector)"
+  echo "rustup:    $(command -v rustup >/dev/null 2>&1 && echo yes || echo no)"
+  # macOS has a cc stub even without the command line tools; xcode-select says if they exist.
+  local cc_ok=no
+  if [[ "$OSTYPE" == darwin* ]]; then
+    xcode-select -p >/dev/null 2>&1 && cc_ok=yes
+  else
+    command -v cc >/dev/null 2>&1 && cc_ok=yes
+  fi
+  echo "cc:        $([[ $cc_ok == yes ]] && echo yes || echo 'not found (README, Install: a C compiler)')"
+  echo "connector: $bin ($("$bin" --version 2>/dev/null || echo 'not runnable'))"
+  sf=$(session_file)
+  if ! "$bin" --version >/dev/null 2>&1; then
+    verdict="the connector is not built; run $SELF --direct to see the build error"
+  fi
+  # login needs a browser; say which one before anyone tries.
+  local browser=""
+  if [[ -n "${verdict:-}" ]]; then
+    echo "browser:   not checked"
+  elif browser=$("$bin" browser 2>&1); then
+    echo "browser:   $browser (for login)"
+  else
+    echo "browser:   none: $browser"
+  fi
+  if [[ -f "$sf" ]]; then
+    # GNU stat first: BSD stat rejects -c, while GNU stat -f means "file system".
+    perms=$(stat -c %a "$sf" 2>/dev/null || stat -f %Lp "$sf" 2>/dev/null || echo '?')
+    echo "session:   $sf (mode $perms)"
+    print -n "check:     "
+    if [[ -n "${verdict:-}" ]]; then
+      echo "skipped"
+    elif "$bin" check 2>&1; then
+      : ${verdict:="ready; start with: $SELF --direct"}
+    else
+      : ${verdict:="the saved session did not open Messenger (signed out, or no network); sign in again with: $SELF --direct login --replace"}
+    fi
+  else
+    echo "session:   none at $sf"
+    if [[ "$browser" != /* ]]; then
+      : ${verdict:="not signed in yet, and login needs a browser first (see browser: above)"}
+    fi
+    : ${verdict:="not signed in yet; sign in with: $SELF --direct login"}
+  fi
+  log=$(connector_log)
+  if [[ -f "$log" ]]; then
+    echo "log:       $log ($(wc -c <"$log" | tr -d ' ') bytes)"
+    # No matching line is normal; under pipefail it must not end the report.
+    { grep -E 'connected in|threads|lost|signed out|failed|error' "$log" 2>/dev/null || true; } \
+      | tail -n 5 | sed 's/^/  /'
+  else
+    echo "log:       none yet at $log"
+  fi
+  echo "result:    $verdict"
+}
+
+usage() {
+  cat <<EOF
+usage: $SELF [--direct | --matrix] [command]
+
+Direct mode (Messenger without Matrix):
+  $SELF --direct login [--replace]   sign in (opens Chrome) and save the session
+  $SELF --direct [CHAT]              start the TUI, opening CHAT if given (part of a name)
+  $SELF --direct -s [CHAT]           the same, full screen (-l 16: a taller dock, 6-24 lines)
+  $SELF --direct doctor              setup and sign-in report for bug reports (no secrets)
+  $SELF --direct logout              delete the saved session
+  $SELF --direct --help              the TUI's own options and keys
+  $SELF --version                    versions, for a bug report
+
+Matrix mode (Synapse + mautrix bridges, README section Matrix mode):
+  $SELF --matrix                     start services and the TUI
+  $SELF --services-only              start the services only
+  $SELF --stop                       stop the services
+
+With neither flag: login, check, path, logout and doctor are direct mode; otherwise
+\$AIO_MODE (direct or matrix), else Matrix when it is set up, else direct when a
+Messenger session is saved.
+
+Environment: AIO_MODE, AIO_MESSENGER_SESSION (session file, now $(session_file)),
+AIO_CONNECTOR_LOG, AIO_PINS, AIO_CHROME, AIO_NOTIFY, AIO_BELL, AIO_READ_RECEIPTS.
+README, section Settings, says what each does.
+EOF
+}
+
+# Versions for a bug report, without building anything.
+print_versions() {
+  local b
+  echo "aio-messenger $(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo '(not a git checkout)')"
+  for b in "$TUI_BIN" "$ROOT/connectors/messenger/target/release/aio-messenger-connector"; do
+    if [[ -x "$b" ]]; then
+      "$b" --version 2>/dev/null || echo "${b:t}: not runnable"
+    else
+      echo "${b:t}: not built yet"
+    fi
+  done
+}
+
+# Launcher help and versions need nothing built or set up.
+case "${1:-}" in
+  -h|--help|help) usage; exit 0 ;;
+  -V|--version|version) print_versions; exit 0 ;;
+esac
+
+export NO_PROXY="127.0.0.1,localhost"
+export no_proxy="127.0.0.1,localhost"
+
+if [[ "${1:-}" == "--stop" ]]; then
+  pkill -f "mautrix-meta -c" 2>/dev/null || true
+  pkill -f "mautrix-imessage -c" 2>/dev/null || true
+  pkill -f "mautrix-zalo -c" 2>/dev/null || true
+  pkill -f "bridge/zalo/sidecar/server.js" 2>/dev/null || true
+  pkill -f "synapse.app.homeserver" 2>/dev/null || true
+  echo "stopped"
+  exit 0
+fi
+
+# Mode: --direct or --matrix first, else $AIO_MODE (direct|matrix), else Matrix when its
+# pieces are set up, else direct when a Messenger session is saved.
+mode=""
+case "${1:-}" in
+  --direct) mode=direct; shift ;;
+  --matrix) mode=matrix; shift ;;
+  # Only direct mode has these; without the flag they would open a chat named "login".
+  login|check|path|logout|doctor|browser) mode=direct ;;
+esac
+if [[ -z "$mode" ]]; then
+  case "${AIO_MODE:-}" in
+    direct|matrix) mode="$AIO_MODE" ;;
+    "") ;;
+    *) echo "aio-messenger: AIO_MODE must be direct or matrix" >&2; exit 64 ;;
+  esac
+fi
+if [[ -z "$mode" && "${1:-}" != "--services-only" ]] && ! matrix_ready && [[ -f "$(session_file)" ]]; then
+  echo "aio-messenger: Matrix is not set up here; using direct mode (--matrix or AIO_MODE=matrix to force)" >&2
+  mode=direct
+fi
+
+# Direct mode: Messenger through the AGPL connector process. No Synapse, bridge, iamb
+# token or port 8008 is used or checked. login, check, logout and path go to the
+# connector, doctor reports the setup; anything else goes to the TUI.
+if [[ "$mode" == direct ]]; then
+  CONNECTOR_DIR="$ROOT/connectors/messenger"
+  CONNECTOR_BIN="$CONNECTOR_DIR/target/release/aio-messenger-connector"
+  # The connector pins its protocol crate by git revision; git's own client fetches it.
+  export CARGO_NET_GIT_FETCH_WITH_CLI=true
+  check_connector_rust
+  ensure_built "$CONNECTOR_BIN" "$CONNECTOR_DIR/Cargo.toml"
+  case "${1:-}" in
+    login)
+      # Build the TUI now as well, so the first start after signing in does not wait on it.
+      ensure_built "$TUI_BIN" "$ROOT/tui/Cargo.toml"
+      exec "$CONNECTOR_BIN" "$@"
+      ;;
+    check|path|logout|browser)
+      exec "$CONNECTOR_BIN" "$@"
+      ;;
+    doctor)
+      direct_doctor "$CONNECTOR_BIN"
+      exit 0
+      ;;
+  esac
+  # Without a saved session the TUI could only show a sign-in error, so say what to do here.
+  if [[ ! -f "$(session_file)" ]] && (( ! ${@[(I)(-h|--help|-V|--version)]} )); then
+    echo "aio-messenger: no Messenger session yet. Sign in first:" >&2
+    echo "  $SELF --direct login" >&2
+    echo "(it opens a Chrome window; the session is saved to $(session_file))" >&2
+    exit 1
+  fi
+  ensure_built "$TUI_BIN" "$ROOT/tui/Cargo.toml"
+  export AIO_MESSENGER_CONNECTOR="$CONNECTOR_BIN"
+  exec "$TUI_BIN" --direct "$@"
+fi
+
+# Fail early with a clear message if a local piece is missing (see README, Setup).
+missing=()
+[[ -x "$BRIDGE/synapse-venv/bin/python" ]] || missing+=("bridge/synapse-venv (Synapse virtualenv)")
+[[ -f "$BRIDGE/synapse/homeserver.yaml" ]] || missing+=("bridge/synapse/homeserver.yaml")
+[[ -x "$BRIDGE/bin/mautrix-meta" ]] || missing+=("bridge/bin/mautrix-meta")
+[[ -f "$BRIDGE/meta/config.yaml" ]] || missing+=("bridge/meta/config.yaml")
+command -v cargo >/dev/null 2>&1 || [[ -x "$TUI_BIN" ]] || missing+=("cargo (to build the TUI)")
+if (( ${#missing} )); then
+  echo "aio-messenger: nothing is set up yet. For Messenger, sign in once and start:" >&2
+  echo "  $SELF --direct login" >&2
+  echo "  $SELF --direct" >&2
+  echo "Matrix mode (--matrix) also needs these (README, section Matrix mode):" >&2
+  printf '  - %s\n' "${missing[@]}" >&2
+  exit 1
+fi
+
+if ! curl -sf --noproxy '*' http://127.0.0.1:8008/_matrix/client/versions >/dev/null 2>&1; then
+  # Run from bridge/synapse: the log config's file name is relative.
+  (cd "$BRIDGE/synapse" && nohup "$BRIDGE/synapse-venv/bin/python" -m synapse.app.homeserver \
+    -c "$BRIDGE/synapse/homeserver.yaml" >"$BRIDGE/synapse/stdout.log" 2>&1 &)
+
+  ready=0
+  for _ in {1..40}; do
+    if curl -sf --noproxy '*' http://127.0.0.1:8008/_matrix/client/versions >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    sleep 0.5
+  done
+  if [[ "$ready" -ne 1 ]]; then
+    echo "Synapse failed to start; see $BRIDGE/synapse/stdout.log" >&2
+    exit 1
+  fi
+fi
+
+if ! pgrep -f "mautrix-meta -c" >/dev/null 2>&1; then
+  nohup "$BRIDGE/bin/mautrix-meta" -c "$BRIDGE/meta/config.yaml" >"$BRIDGE/meta/stdout.log" 2>&1 &
+  sleep 1
+fi
+
+if [[ -x "$BRIDGE/bin/mautrix-imessage" ]] && ! pgrep -f "mautrix-imessage -c" >/dev/null 2>&1; then
+  (cd "$BRIDGE/imessage" && nohup "$BRIDGE/bin/mautrix-imessage" -c config.yaml >"$BRIDGE/imessage/stdout.log" 2>&1 &)
+  sleep 1
+fi
+
+zalo_sidecar_ready() {
+  local tok_file="$BRIDGE/zalo/state/sidecar.token"
+  [[ -r "$tok_file" ]] || return 1
+  local tok
+  tok=$(<"$tok_file")
+  tok="${tok//$'\n'/}"
+  [[ -n "$tok" ]] || return 1
+  printf 'header = "Authorization: Bearer %s"\n' "$tok" \
+    | curl -sf --noproxy '*' -K - http://127.0.0.1:29341/status >/dev/null 2>&1
+}
+
+if [[ -f "$BRIDGE/zalo/sidecar/server.js" ]] && command -v node >/dev/null 2>&1; then
+  if ! zalo_sidecar_ready; then
+    nohup node "$BRIDGE/zalo/sidecar/server.js" >"$BRIDGE/zalo/sidecar.log" 2>&1 &
+    for _ in {1..20}; do
+      if zalo_sidecar_ready; then
+        break
+      fi
+      sleep 0.25
+    done
+  fi
+fi
+
+if [[ -x "$BRIDGE/bin/mautrix-zalo" ]] && [[ -f "$BRIDGE/zalo/config.yaml" ]]; then
+  if ! pgrep -f "mautrix-zalo -c" >/dev/null 2>&1; then
+    (cd "$BRIDGE/zalo" && nohup "$BRIDGE/bin/mautrix-zalo" -c config.yaml >"$BRIDGE/zalo/stdout.log" 2>&1 &)
+    sleep 1
+  fi
+fi
+
+if [[ "${1:-}" == "--services-only" ]]; then
+  exit 0
+fi
+
+ensure_built "$TUI_BIN" "$ROOT/tui/Cargo.toml"
+
+"$TUI_BIN" "$@"

@@ -1,0 +1,57 @@
+#!/bin/sh
+# Runs every test suite and lint in the repository. Exits non-zero on the first failure.
+# The Go bridge is built with the pure-Go olm (goolm), so libolm need not be installed.
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+export CARGO_NET_GIT_FETCH_WITH_CLI=true
+
+step() { printf '\n== %s\n' "$*"; }
+
+step "connector (connectors/messenger, Rust 1.100 via rust-toolchain.toml)"
+(cd "$ROOT/connectors/messenger" && cargo fmt --check && cargo test && cargo clippy --all-targets -- -D warnings)
+
+step "TUI (tui)"
+(cd "$ROOT/tui" && cargo fmt --check && cargo test && cargo clippy --all-targets -- -D warnings)
+
+if command -v go >/dev/null 2>&1; then
+  step "Zalo bridge (bridge/zalo, -tags goolm)"
+  (cd "$ROOT/bridge/zalo" && test -z "$(gofmt -l .)" && go vet -tags goolm ./... && go test -tags goolm ./...)
+else
+  step "Zalo bridge skipped: go not found"
+fi
+
+step "launcher syntax"
+if command -v zsh >/dev/null 2>&1; then
+  zsh -n "$ROOT/aio-messenger"
+  # --help works on a fresh machine: no setup, no build.
+  HOME=$(mktemp -d) zsh "$ROOT/aio-messenger" --help | grep -q '^usage:'
+  HOME=$(mktemp -d) zsh "$ROOT/aio-messenger" --help | grep -q -- "--direct -s \[CHAT\]"
+  # Linked onto PATH, it finds its folder and its hints name the link.
+  linkdir=$(mktemp -d); ln -s "$ROOT/aio-messenger" "$linkdir/aio"
+  (cd / && HOME=$(mktemp -d) PATH="$linkdir:$PATH" aio --help | grep -q '^usage: aio ')
+  (cd / && HOME=$(mktemp -d) PATH="$linkdir:$PATH" aio --version | grep -q '^aio-messenger ')
+  HOME=$(mktemp -d) zsh "$ROOT/aio-messenger" --version | grep -q '^aio-messenger '
+  # doctor reaches its verdict with no session and an empty log (builds the release connector).
+  tmp=$(mktemp -d)
+  : >"$tmp/connector.log"
+  AIO_MESSENGER_SESSION="$tmp/session.json" AIO_CONNECTOR_LOG="$tmp/connector.log" \
+    zsh "$ROOT/aio-messenger" --direct doctor 2>/dev/null | grep -q '^result:    not signed in yet'
+  # doctor names the browser login would open.
+  mkdir "$tmp/bin" && printf '#!/bin/sh\n' >"$tmp/bin/chromium" && chmod +x "$tmp/bin/chromium"
+  PATH="$tmp/bin:$PATH" AIO_MESSENGER_SESSION="$tmp/session.json" AIO_CONNECTOR_LOG="$tmp/connector.log" \
+    zsh "$ROOT/aio-messenger" --direct doctor 2>/dev/null | grep -q "^browser:   $tmp/bin/chromium (for login)"
+  # Once built, starting prints nothing of cargo's (it would sit above the docked TUI).
+  out=$(AIO_MESSENGER_SESSION="$tmp/session.json" zsh "$ROOT/aio-messenger" --direct path 2>&1)
+  [ "$out" = "$tmp/session.json" ] || { echo "launcher printed: $out"; exit 1; }
+  # login, doctor, path... mean direct mode without --direct, with or without a session.
+  out=$(AIO_MESSENGER_SESSION="$tmp/session.json" zsh "$ROOT/aio-messenger" path 2>&1)
+  [ "$out" = "$tmp/session.json" ] || { echo "launcher path without --direct printed: $out"; exit 1; }
+  echo '[]' >"$tmp/session.json"
+  out=$(AIO_MESSENGER_SESSION="$tmp/session.json" AIO_MODE=matrix zsh "$ROOT/aio-messenger" path 2>&1)
+  [ "$out" = "$tmp/session.json" ] || { echo "launcher path with a session printed: $out"; exit 1; }
+  rm -rf "$tmp"
+else
+  echo "skipped: zsh not found"
+fi
+
+printf '\nall checks passed\n'
