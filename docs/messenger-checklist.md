@@ -1,0 +1,46 @@
+# Messenger real-account checklist
+
+Run on your own account, in order. Fill **Result** with ✅, or ❌ plus a short note (what you saw,
+what you expected). Never paste cookies, the session file or message text into a note; `doctor`
+output and the log are safe to share.
+
+Before you start: a group chat with at least one other person who can reply, react and send a
+picture and a voice message; a phone with Messenger open on the same account.
+
+| # | Action | Expected | Result |
+|---|---|---|---|
+| 1 | `./discrete-messenger login` and sign in on messenger.com in the window that opens | Window closes by itself; prints the account id and the session path; no password asked in the terminal | |
+| 2 | `./discrete-messenger login --replace` | Same as 1; the old session is replaced | |
+| 3 | `./discrete-messenger doctor` | `result:    ready; start with: …`; `session:` shows mode 600 | |
+| 4 | `./discrete-messenger` | Status says connecting, then the chat list; dot `M●` turns green | |
+| 5 | Look at the chat list | Groups show their names; unnamed groups show member names or a count; most recent first | |
+| 6 | Open a group (←→ or ^O and type part of its name) | History shows within a few seconds, newest at the bottom | |
+| 7 | `/older` (or PgUp at the top) | "Loading older messages…", then earlier messages appear above | |
+| 8 | `/more` | Older chats are added to the list | |
+| 9 | Type a short message, Enter | Shows as sending, then sent; it appears on the phone | |
+| 10 | Paste a block of 3 lines, Enter | Sent as one message with its 3 lines, on the phone too | |
+| 11 | `/reply ok` | Phone shows it as a reply to the newest message from someone else | |
+| 12 | `/react 👍` | "Reacting 👍 to …"; phone shows 👍 on that message | |
+| 13 | `/react love` | Phone shows ❤ (Messenger's love reaction) | |
+| 14 | `/unreact` | "Removing your reaction on …"; gone on the phone | |
+| 15 | `/edit fixed text` | "Changing …"; your newest message shows "(edited)" here and on the phone | |
+| 16 | `/unsend`, then `/unsend` again within 10 s | First: "Type /unsend again within 10 s …"; second: "Removing it for everyone…"; gone on the phone | |
+| 17 | `/delete`, then `/delete` again within 10 s | Message leaves your view only; the phone (other person) still shows it | |
+| 18 | In a group, type `@` and two letters of a member's name, Tab, then send | Name completes; the phone shows a real tag (the member gets a mention) | |
+| 19 | `/mute 15m`, then `/unmute` | "Muting … until …"; 🔕 shows; Messenger on the phone shows it muted, then not | |
+| 20 | `/pin` | "Pinned: …"; 📌 and the chat stays at the top after a new message elsewhere | |
+| 21 | Have someone send a picture; `/o`, then `/s` | `/o` opens it; `/s` says "Saved …" in `~/Downloads/messenger` | |
+| 22 | Have someone send a voice message; `/o` | Plays in your default player | |
+| 23 | Have someone send a link; `/link` | "Opening …" and the browser opens it | |
+| 24 | `/copy` | "Copied …"; paste elsewhere shows the newest message's text | |
+| 25 | `/find` with a word from an older loaded message | Lists matches with how far back each is | |
+| 26 | Have someone type in the open chat | "… is typing…" under the messages, gone when they stop | |
+| 27 | Send a message; have them open the chat | "✓ Seen by …" under your newest sent message | |
+| 28 | Have someone send a message while the chat is on screen and the terminal has focus | The phone (or their side) shows it read | |
+| 29 | Turn Wi-Fi off for 30 s; have someone send 2 messages; turn it back on | `M●` turns grey and the footer says "Messenger reconnecting…", then `M●` is green again; both messages show, none lost or doubled | |
+| 30 | Send a message and quit (^D) right away | Waits up to 3 s; quits cleanly; names any message not confirmed | |
+| 31 | Send 6 messages within 5 s | The 6th fails with "sending too fast: wait a few seconds, then /retry"; `/retry` later sends it | |
+| 32 | Open an end-to-end encrypted 1:1 chat | 🔒 in its name; input says it is read-only here (reply in the Messenger app) | |
+
+When a line fails, `./discrete-messenger doctor` and `/status` inside the app say what the
+connector saw. Each ❌ gets reproduced offline in a test, then fixed.

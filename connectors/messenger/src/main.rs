@@ -1,5 +1,5 @@
-//! aio-messenger-connector: AIO Messenger's connector for a personal Messenger account.
-//! AGPL-3.0-only (see LICENSE and README.md). It runs as its own process; AIO talks to it
+//! dm-messenger-connector: discrete-messenger's connector for a personal Messenger account.
+//! AGPL-3.0-only (see LICENSE and README.md). It runs as its own process; the TUI talks to it
 //! over stdin/stdout and never links it.
 
 mod engine;
@@ -7,16 +7,17 @@ mod login;
 mod map;
 mod run;
 mod session;
+mod settings;
 mod web;
 mod wire;
 
 use std::path::PathBuf;
 
 const USAGE: &str = "\
-usage: aio-messenger-connector [--session PATH] <command>
+usage: dm-messenger-connector [--session PATH] <command>
 
 commands:
-  run               speak the AIO connector protocol on stdin/stdout (AIO starts this)
+  run               speak the connector protocol on stdin/stdout (the TUI starts this)
   login [--replace] open Chrome, sign in by hand, save the session
   check             report whether the saved session is signed in
   logout            delete the saved session (Meta keeps the login listed until you
@@ -24,8 +25,8 @@ commands:
   path              print where the session is kept
   browser           print the browser login would open, or why none was found
 
-The session file defaults to $AIO_MESSENGER_SESSION, else
-$XDG_CONFIG_HOME/aio/messenger/session.json (~/.config/... without XDG_CONFIG_HOME).";
+The session file defaults to $DM_MESSENGER_SESSION, else
+$XDG_CONFIG_HOME/discrete-messenger/messenger/session.json (~/.config/... without XDG_CONFIG_HOME).";
 
 #[tokio::main]
 async fn main() {
@@ -46,7 +47,7 @@ async fn real_main() -> i32 {
                 return 0;
             }
             "--version" => {
-                println!("aio-messenger-connector {}", env!("CARGO_PKG_VERSION"));
+                println!("dm-messenger-connector {}", env!("CARGO_PKG_VERSION"));
                 return 0;
             }
             c if command.is_none() && !c.starts_with('-') => command = Some(c.to_owned()),

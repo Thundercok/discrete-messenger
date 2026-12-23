@@ -42,7 +42,7 @@ pub fn backoff_for(attempt: u32) -> Duration {
 }
 
 macro_rules! diag {
-    ($($arg:tt)*) => { eprintln!("aio-messenger-connector: {}", format_args!($($arg)*)) };
+    ($($arg:tt)*) => { eprintln!("dm-messenger-connector: {}", format_args!($($arg)*)) };
 }
 
 fn wall_us() -> i64 {
@@ -118,7 +118,7 @@ pub async fn run(path: &Path) -> i32 {
             io.status(
                 WireStatus::AuthExpired,
                 0,
-                Some(format!("{e}. Sign in with: ./aio-messenger --direct login")),
+                Some(format!("{e}. Sign in with: ./discrete-messenger login")),
             );
             idle(&mut io, &mut Engine::new(String::new())).await;
             2
@@ -232,7 +232,7 @@ async fn supervise(mut session: Session, io: &mut Io) -> i32 {
                             0,
                             Some(
                                 "Messenger signed this session out. Sign in again with: \
-                                 ./aio-messenger --direct login --replace"
+                                 ./discrete-messenger login --replace"
                                     .into(),
                             ),
                         );
@@ -284,7 +284,7 @@ async fn connect(
             return Err(ConnectError::NeedsUser(
                 WireStatus::AuthExpired,
                 "Messenger shows the sign-in page: the saved session expired. Sign in again \
-                 with: ./aio-messenger --direct login --replace"
+                 with: ./discrete-messenger login --replace"
                     .into(),
             ));
         }
@@ -292,7 +292,7 @@ async fn connect(
             return Err(ConnectError::NeedsUser(
                 WireStatus::Failed,
                 "Messenger wants a security check confirmed. Open messenger.com in your \
-                 browser, complete it there, then restart AIO."
+                 browser, complete it there, then restart discrete-messenger."
                     .into(),
             ));
         }
@@ -342,7 +342,7 @@ async fn connect(
             GatewayError::Deauth => ConnectError::NeedsUser(
                 WireStatus::AuthExpired,
                 "Messenger signed this session out. Sign in again with: \
-                 ./aio-messenger --direct login --replace"
+                 ./discrete-messenger login --replace"
                     .into(),
             ),
             e => ConnectError::Transient(describe(&e)),

@@ -1,3 +1,6 @@
+> **Historical:** migration notes from the Matrix era (AIO Messenger v2), kept as written.
+> The current shape is in the [README](../README.md#architecture).
+
 # AIO Messenger v2: Matrix-less architecture
 
 Status as of 2026-12-14: **Phase A done, Phase B started.** The platform-independent core and

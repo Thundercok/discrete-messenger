@@ -1,0 +1,275 @@
+#!/bin/zsh
+set -euo pipefail
+
+ROOT="${0:A:h}"
+SELF="$0"
+# Run through PATH (a symlink in ~/.local/bin, say): hints show the name typed, not its full path.
+if [[ "$SELF" == */* && "$(whence -p -- "${SELF:t}" 2>/dev/null)" == "$SELF" ]]; then
+  SELF="${SELF:t}"
+fi
+TUI_BIN="$ROOT/tui/target/release/discrete-messenger-tui"
+
+# Rebuild whenever cargo is present: cargo's incremental check is near-free when the binary is
+# current, and a binary left over from an older checkout may lack newer flags (e.g. --direct).
+# Without cargo, an existing binary is used as is.
+ensure_built() {
+  local bin="$1" manifest="$2"
+  if command -v cargo >/dev/null 2>&1; then
+    if [[ ! -x "$bin" ]]; then
+      echo "discrete-messenger: building ${bin:t} (the first build can take several minutes)..." >&2
+    fi
+    # Build from the crate's directory so rustup applies its rust-toolchain.toml; with
+    # --manifest-path alone rustup picks the toolchain from the caller's directory.
+    # Only a build that does something is shown: the "Finished" line of a no-op build would
+    # be left above the docked TUI on every start. A failed build still fails (pipefail).
+    (cd "${manifest:h}" && cargo build --release 2>&1) | sed '/^ *Finished /d' >&2
+  elif [[ ! -x "$bin" ]]; then
+    echo "discrete-messenger: Rust's cargo is needed to build ${bin:t}; install it from https://rustup.rs" >&2
+    exit 1
+  fi
+}
+
+# The connector pins Rust 1.100 (connectors/messenger/rust-toolchain.toml). rustup fetches
+# it by itself; a plain rustc older than that fails deep inside cargo, so say it up front.
+check_connector_rust() {
+  command -v rustup >/dev/null 2>&1 && return 0
+  command -v rustc >/dev/null 2>&1 || return 0
+  local v minor
+  v=${${(s: :)$(rustc --version 2>/dev/null)}[2]:-}
+  minor=${${(s:.:)v}[2]:-0}
+  if [[ "${${(s:.:)v}[1]:-0}" == 1 && "$minor" == <-> ]] && (( minor < 100 )); then
+    echo "discrete-messenger: the Messenger connector needs Rust 1.100 or newer; rustc here is $v." >&2
+    echo "  Upgrade Rust (or install rustup, which reads rust-toolchain.toml), then run again." >&2
+    exit 1
+  fi
+}
+
+# A setting: DM_<NAME>, else the older AIO_<NAME>, else $2.
+setting() {
+  local dm="DM_$1" aio="AIO_$1"
+  print -r -- "${(P)dm:-${(P)aio:-$2}}"
+}
+
+session_file() {
+  setting MESSENGER_SESSION "${XDG_CONFIG_HOME:-$HOME/.config}/discrete-messenger/messenger/session.json"
+}
+
+connector_log() {
+  setting CONNECTOR_LOG "${XDG_STATE_HOME:-$HOME/.local/state}/discrete-messenger/messenger-connector.log"
+}
+
+# Before the rename, settings lived in .../aio. Move what the new folder does not have yet,
+# file by file, never overwriting; say what stays behind. Mode bits move with the files.
+merge_into() {
+  local from="$1" to="$2" e name
+  for e in "$from"/*(DN); do
+    name="${e:t}"
+    if [[ ! -e "$to/$name" ]]; then
+      mv -- "$e" "$to/$name"
+    elif [[ -d "$e" && -d "$to/$name" ]]; then
+      merge_into "$e" "$to/$name"
+    fi
+  done
+  rmdir -- "$from" 2>/dev/null || true
+}
+
+migrate_old_dirs() {
+  local base old new v var
+  for base in "${XDG_CONFIG_HOME:-$HOME/.config}" "${XDG_STATE_HOME:-$HOME/.local/state}" \
+      "${XDG_DATA_HOME:-$HOME/.local/share}"; do
+    old="$base/aio" new="$base/discrete-messenger"
+    [[ -d "$old" ]] || continue
+    # A setting that names a file in the old folder would lose it if the folder moved.
+    for var in MESSENGER_SESSION PINS CONNECTOR_LOG; do
+      v=$(setting "$var" "")
+      if [[ "$v" == "$old"/* ]]; then
+        echo "discrete-messenger: left $old in place: the $var setting points into it; move that file under $new and change the setting" >&2
+        continue 2
+      fi
+    done
+    if [[ ! -e "$new" ]]; then
+      mv -- "$old" "$new" && echo "discrete-messenger: moved your settings from $old to $new" >&2
+      continue
+    fi
+    merge_into "$old" "$new"
+    if [[ -e "$old" ]]; then
+      echo "discrete-messenger: $old still holds files that $new already has; once you have checked them: rm -r $old" >&2
+    fi
+  done
+}
+
+# What a bug report needs, without cookies or message text.
+direct_doctor() {
+  local bin="$1" sf log perms verdict
+  echo "checkout:  $(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo 'not a git checkout')"
+  # The connector's own pinned toolchain, which may differ from the default one.
+  echo "rustc:     $( (cd "$CONNECTOR_DIR" && rustc --version) 2>/dev/null || echo 'not found') (for the connector)"
+  echo "rustup:    $(command -v rustup >/dev/null 2>&1 && echo yes || echo no)"
+  # macOS has a cc stub even without the command line tools; xcode-select says if they exist.
+  local cc_ok=no
+  if [[ "$OSTYPE" == darwin* ]]; then
+    xcode-select -p >/dev/null 2>&1 && cc_ok=yes
+  else
+    command -v cc >/dev/null 2>&1 && cc_ok=yes
+  fi
+  echo "cc:        $([[ $cc_ok == yes ]] && echo yes || echo 'not found (README, Install: a C compiler)')"
+  echo "connector: $bin ($("$bin" --version 2>/dev/null || echo 'not runnable'))"
+  sf=$(session_file)
+  if ! "$bin" --version >/dev/null 2>&1; then
+    verdict="the connector is not built; run $SELF to see the build error"
+  fi
+  # login needs a browser; say which one before anyone tries.
+  local browser=""
+  if [[ -n "${verdict:-}" ]]; then
+    echo "browser:   not checked"
+  elif browser=$("$bin" browser 2>&1); then
+    echo "browser:   $browser (for login)"
+  else
+    echo "browser:   none: $browser"
+  fi
+  if [[ -f "$sf" ]]; then
+    # GNU stat first: BSD stat rejects -c, while GNU stat -f means "file system".
+    perms=$(stat -c %a "$sf" 2>/dev/null || stat -f %Lp "$sf" 2>/dev/null || echo '?')
+    echo "session:   $sf (mode $perms)"
+    print -n "check:     "
+    if [[ -n "${verdict:-}" ]]; then
+      echo "skipped"
+    elif "$bin" check 2>&1; then
+      : ${verdict:="ready; start with: $SELF"}
+    else
+      : ${verdict:="the saved session did not open Messenger (signed out, or no network); sign in again with: $SELF login --replace"}
+    fi
+  else
+    echo "session:   none at $sf"
+    if [[ "$browser" != /* ]]; then
+      : ${verdict:="not signed in yet, and login needs a browser first (see browser: above)"}
+    fi
+    : ${verdict:="not signed in yet; sign in with: $SELF login"}
+  fi
+  log=$(connector_log)
+  if [[ -f "$log" ]]; then
+    echo "log:       $log ($(wc -c <"$log" | tr -d ' ') bytes)"
+    # No matching line is normal; under pipefail it must not end the report.
+    { grep -E 'connected in|threads|lost|signed out|failed|error' "$log" 2>/dev/null || true; } \
+      | tail -n 5 | sed 's/^/  /'
+  else
+    echo "log:       none yet at $log"
+  fi
+  echo "result:    $verdict"
+}
+
+usage() {
+  cat <<EOF
+usage: $SELF [command]
+
+  $SELF login [--replace]   sign in (opens Chrome) and save the session
+  $SELF [CHAT]              start the TUI, opening CHAT if given (part of a name)
+  $SELF --only P [CHAT]     the same, with only platform P's chats (messenger)
+  $SELF -s [CHAT]           the same, full screen (-l 16: a taller dock, 6-24 lines)
+  $SELF doctor              setup and sign-in report for bug reports (no secrets)
+  $SELF logout              delete the saved session
+  login, logout, check and path take a platform first (default messenger; the only one yet)
+  $SELF --help              this text; $SELF -- --help for the TUI's own options and keys
+  $SELF --version           versions, for a bug report
+
+Environment: DM_MESSENGER_SESSION (session file, now $(session_file)),
+DM_CONNECTOR_LOG, DM_PINS, DM_CHROME, DM_NOTIFY, DM_BELL, DM_READ_RECEIPTS (the older AIO_
+names still work). README, section Settings, says what each does.
+EOF
+}
+
+# Versions for a bug report, without building anything.
+print_versions() {
+  local b
+  echo "discrete-messenger $(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo '(not a git checkout)')"
+  for b in "$TUI_BIN" "$ROOT/connectors/messenger/target/release/dm-messenger-connector"; do
+    if [[ -x "$b" ]]; then
+      "$b" --version 2>/dev/null || echo "${b:t}: not runnable"
+    else
+      echo "${b:t}: not built yet"
+    fi
+  done
+}
+
+# Launcher help and versions need nothing built or set up.
+case "${1:-}" in
+  -h|--help|help) usage; exit 0 ;;
+  -V|--version|version) print_versions; exit 0 ;;
+esac
+
+# The Matrix setup (Synapse, mautrix bridges) was removed; say so instead of starting a chat
+# named "--matrix".
+matrix_removed() {
+  echo "${SELF:t}: the Matrix setup was removed; it is in git history before commit a0ac256" >&2
+  exit 64
+}
+case "${1:-}" in
+  --matrix|--stop|--services-only) matrix_removed ;;
+  # An old habit from when there were two modes: accepted and ignored.
+  --direct) shift ;;
+esac
+[[ "$(setting MODE direct)" == direct ]] || matrix_removed
+migrate_old_dirs
+
+# Platforms this launcher can sign in to and start. Discord is planned, not here yet.
+PLATFORMS=(messenger)
+not_yet() {
+  echo "discrete-messenger: $1 is not available yet (messenger only)" >&2
+  exit 64
+}
+# `--only P`: start only P's connector.
+ONLY=""
+if [[ "${1:-}" == --only ]]; then
+  [[ -n "${2:-}" ]] || { echo "discrete-messenger: --only needs a platform (messenger)" >&2; exit 64; }
+  (( ${PLATFORMS[(Ie)$2]} )) || not_yet "$2"
+  ONLY="$2"
+  shift 2
+fi
+# login, logout, check and path take an optional platform word: messenger, or one to come.
+case "${1:-}" in
+  login|logout|check|path)
+    if [[ -n "${2:-}" && "$2" != -* ]]; then
+      (( ${PLATFORMS[(Ie)$2]} )) || not_yet "$2"
+      set -- "$1" "${@:3}"
+    fi
+    ;;
+esac
+
+# Messenger through the AGPL connector process. login, check, logout and path go to the
+# connector, doctor reports the setup; anything else goes to the TUI.
+CONNECTOR_DIR="$ROOT/connectors/messenger"
+CONNECTOR_BIN="$CONNECTOR_DIR/target/release/dm-messenger-connector"
+# The connector pins its protocol crate by git revision; git's own client fetches it.
+export CARGO_NET_GIT_FETCH_WITH_CLI=true
+check_connector_rust
+ensure_built "$CONNECTOR_BIN" "$CONNECTOR_DIR/Cargo.toml"
+case "${1:-}" in
+  login)
+    # Build the TUI now as well, so the first start after signing in does not wait on it.
+    ensure_built "$TUI_BIN" "$ROOT/tui/Cargo.toml"
+    exec "$CONNECTOR_BIN" "$@"
+    ;;
+  check|path|logout|browser)
+    exec "$CONNECTOR_BIN" "$@"
+    ;;
+  doctor)
+    direct_doctor "$CONNECTOR_BIN"
+    exit 0
+    ;;
+esac
+# `$SELF -- --help` passes --help to the TUI; the TUI itself takes no `--`.
+[[ "${1:-}" == -- ]] && shift
+# One --connector per platform with a saved session (only Messenger so far).
+connectors=()
+if [[ -f "$(session_file)" && ( -z "$ONLY" || "$ONLY" == messenger ) ]]; then
+  connectors+=(--connector "messenger=$CONNECTOR_BIN")
+fi
+# Without a saved session the TUI could only show a sign-in error, so say what to do here.
+if (( ! ${#connectors} )) && (( ! ${@[(I)(-h|--help|-V|--version)]} )); then
+  echo "discrete-messenger: no Messenger session yet. Sign in first:" >&2
+  echo "  $SELF login" >&2
+  echo "(it opens a Chrome window; the session is saved to $(session_file))" >&2
+  exit 1
+fi
+ensure_built "$TUI_BIN" "$ROOT/tui/Cargo.toml"
+exec "$TUI_BIN" "${connectors[@]}" "$@"

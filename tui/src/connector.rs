@@ -275,12 +275,7 @@ struct Envelope<'a, T> {
 // ---- mapping -------------------------------------------------------------------------
 
 pub fn platform_from_wire(name: &str) -> Platform {
-    match name {
-        "messenger" => Platform::Messenger,
-        "imessage" => Platform::IMessage,
-        "zalo" => Platform::Zalo,
-        _ => Platform::Other,
-    }
+    Platform::from_name(name).unwrap_or(Platform::Other)
 }
 
 fn participant(p: WireParticipant) -> Participant {

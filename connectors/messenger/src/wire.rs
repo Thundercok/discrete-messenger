@@ -664,7 +664,7 @@ pub mod sample {
     #[test]
     fn encodes_the_shared_sample() {
         let ours: Vec<String> = events().iter().map(encode).collect();
-        if std::env::var_os("AIO_WRITE_SAMPLE").is_some() {
+        if crate::settings::var("WRITE_SAMPLE").is_some() {
             let path = concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../../docs/connector-protocol/sample.jsonl"

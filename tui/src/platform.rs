@@ -6,29 +6,42 @@ use ratatui::{
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Platform {
     Messenger,
-    IMessage,
-    Zalo,
+    Discord,
+    /// A connector that named a platform this build does not know.
     Other,
 }
 
 impl Platform {
-    pub fn from_member_id(user_id: &str) -> Option<Self> {
-        if user_id.starts_with("@zalo_") || user_id.starts_with("@zalobot") {
-            Some(Self::Zalo)
-        } else if user_id.starts_with("@imessage_") || user_id.starts_with("@imessagebot") {
-            Some(Self::IMessage)
-        } else if user_id.starts_with("@facebook_") || user_id.starts_with("@facebookbot") {
-            Some(Self::Messenger)
-        } else {
-            None
+    /// The name used on the wire, on the command line and in chat keys.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Messenger => "messenger",
+            Self::Discord => "discord",
+            Self::Other => "other",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "messenger" => Some(Self::Messenger),
+            "discord" => Some(Self::Discord),
+            _ => None,
+        }
+    }
+
+    /// The name people read.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Messenger => "Messenger",
+            Self::Discord => "Discord",
+            Self::Other => "Other",
         }
     }
 
     pub fn badge_text(self) -> &'static str {
         match self {
             Self::Messenger => "[M]",
-            Self::IMessage => "[i]",
-            Self::Zalo => "[Z]",
+            Self::Discord => "[D]",
             Self::Other => "[•]",
         }
     }
@@ -36,8 +49,7 @@ impl Platform {
     pub fn color(self) -> Color {
         match self {
             Self::Messenger => Color::LightBlue,
-            Self::IMessage => Color::LightGreen,
-            Self::Zalo => Color::LightCyan,
+            Self::Discord => Color::LightMagenta,
             Self::Other => Color::DarkGray,
         }
     }
@@ -57,17 +69,15 @@ pub enum PlatformFilter {
     #[default]
     All,
     Messenger,
-    IMessage,
-    Zalo,
+    Discord,
 }
 
 impl PlatformFilter {
     pub fn next(self) -> Self {
         match self {
             Self::All => Self::Messenger,
-            Self::Messenger => Self::IMessage,
-            Self::IMessage => Self::Zalo,
-            Self::Zalo => Self::All,
+            Self::Messenger => Self::Discord,
+            Self::Discord => Self::All,
         }
     }
 
@@ -75,8 +85,7 @@ impl PlatformFilter {
         match self {
             Self::All => true,
             Self::Messenger => platform == Platform::Messenger,
-            Self::IMessage => platform == Platform::IMessage,
-            Self::Zalo => platform == Platform::Zalo,
+            Self::Discord => platform == Platform::Discord,
         }
     }
 
@@ -84,8 +93,7 @@ impl PlatformFilter {
         match self {
             Self::All => "All",
             Self::Messenger => "Messenger",
-            Self::IMessage => "iMessage",
-            Self::Zalo => "Zalo",
+            Self::Discord => "Discord",
         }
     }
 
@@ -93,8 +101,7 @@ impl PlatformFilter {
         match self {
             Self::All => Color::DarkGray,
             Self::Messenger => Platform::Messenger.color(),
-            Self::IMessage => Platform::IMessage.color(),
-            Self::Zalo => Platform::Zalo.color(),
+            Self::Discord => Platform::Discord.color(),
         }
     }
 
@@ -102,116 +109,38 @@ impl PlatformFilter {
         match s.to_lowercase().as_str() {
             "a" | "all" => Some(Self::All),
             "m" | "meta" | "fb" | "messenger" => Some(Self::Messenger),
-            "i" | "im" | "imessage" => Some(Self::IMessage),
-            "z" | "zalo" => Some(Self::Zalo),
+            "d" | "discord" => Some(Self::Discord),
             _ => None,
         }
     }
 }
 
+/// The state of a connector's link to its service, as the footer dot and `/status` show it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BridgeStatus {
+pub enum LinkState {
     Checking,
     Connected,
     LoggedOut(String),
     Offline,
-    Unconfigured,
 }
 
-impl BridgeStatus {
+impl LinkState {
     pub fn dot_color(&self) -> Color {
         match self {
             Self::Connected => Color::Green,
             Self::LoggedOut(_) => Color::Yellow,
             Self::Offline => Color::Red,
-            Self::Checking | Self::Unconfigured => Color::DarkGray,
+            Self::Checking => Color::DarkGray,
         }
     }
 
-    pub fn label(&self) -> String {
-        match self {
-            Self::Checking => "checking".into(),
-            Self::Connected => "connected".into(),
-            Self::LoggedOut(reason) if reason.is_empty() => "logged out".into(),
-            Self::LoggedOut(reason) => format!("logged out ({reason})"),
-            Self::Offline => "offline".into(),
-            Self::Unconfigured => "unconfigured".into(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BridgeHealth {
-    pub meta: BridgeStatus,
-    pub imessage: BridgeStatus,
-    pub zalo: BridgeStatus,
-}
-
-impl Default for BridgeHealth {
-    fn default() -> Self {
-        Self {
-            meta: BridgeStatus::Checking,
-            imessage: BridgeStatus::Checking,
-            zalo: BridgeStatus::Checking,
-        }
-    }
-}
-
-impl BridgeHealth {
-    /// Compact `M● i● Z●` indicator spans. A platform that is not set up here at all (always
-    /// iMessage and Zalo in direct mode) gets no dot: a gray dot reads as "something is off".
-    pub fn dot_spans(&self) -> Vec<Span<'static>> {
-        let mut out = Vec::with_capacity(8);
-        let items = [("M", &self.meta), ("i", &self.imessage), ("Z", &self.zalo)];
-        for (ch, st) in items {
-            if *st == BridgeStatus::Unconfigured {
-                continue;
-            }
-            if !out.is_empty() {
-                out.push(Span::raw(" "));
-            }
-            out.push(Span::styled(ch, Style::default().fg(Color::DarkGray)));
-            out.push(Span::styled("●", Style::default().fg(st.dot_color())));
-        }
-        out
-    }
-
-    pub fn dot_width(&self) -> usize {
-        self.dot_spans()
-            .iter()
-            .map(|s| s.content.chars().count())
-            .sum()
-    }
-
-    pub fn warning_banner(&self) -> Option<String> {
-        let mut issues = Vec::new();
-        match &self.meta {
-            BridgeStatus::Offline => issues.push("Messenger offline (./aio-messenger)"),
-            BridgeStatus::LoggedOut(_) => issues.push("Messenger logged out (/login)"),
-            _ => {}
-        }
-        if matches!(self.imessage, BridgeStatus::Offline) {
-            issues.push("iMessage offline");
-        }
-        match &self.zalo {
-            BridgeStatus::Offline => issues.push("Zalo offline"),
-            BridgeStatus::LoggedOut(_) => issues.push("Zalo logged out"),
-            _ => {}
-        }
-        if issues.is_empty() {
-            None
-        } else {
-            Some(issues.join(" · "))
-        }
-    }
-
-    pub fn summary(&self) -> String {
-        format!(
-            "Meta: {} · iMessage: {} · Zalo: {}",
-            self.meta.label(),
-            self.imessage.label(),
-            self.zalo.label()
-        )
+    /// The footer's `M●` for a platform.
+    pub fn dot_spans(&self, platform: Platform) -> Vec<Span<'static>> {
+        let letter = &platform.badge_text()[1..2];
+        vec![
+            Span::styled(letter.to_string(), Style::default().fg(Color::DarkGray)),
+            Span::styled("●", Style::default().fg(self.dot_color())),
+        ]
     }
 }
 
@@ -220,56 +149,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn platforms_that_are_not_set_up_get_no_dot() {
-        let text = |h: &BridgeHealth| {
-            h.dot_spans()
+    fn the_link_dot_names_its_platform() {
+        let text = |s: &LinkState, p| {
+            s.dot_spans(p)
                 .iter()
                 .map(|s| s.content.to_string())
                 .collect::<String>()
         };
-        let direct = BridgeHealth {
-            meta: BridgeStatus::Connected,
-            imessage: BridgeStatus::Unconfigured,
-            zalo: BridgeStatus::Unconfigured,
-        };
-        assert_eq!(text(&direct), "M●");
-        assert_eq!(direct.dot_width(), 2);
-        let all = BridgeHealth::default();
-        assert_eq!(text(&all), "M● i● Z●");
-        assert_eq!(all.dot_width(), 8);
-    }
-
-    #[test]
-    fn classifies_all_three_bridges() {
-        assert_eq!(
-            Platform::from_member_id("@facebook_123:localhost"),
-            Some(Platform::Messenger)
-        );
-        assert_eq!(
-            Platform::from_member_id("@facebookbot:localhost"),
-            Some(Platform::Messenger)
-        );
-        assert_eq!(
-            Platform::from_member_id("@imessage_123:localhost"),
-            Some(Platform::IMessage)
-        );
-        assert_eq!(
-            Platform::from_member_id("@zalo_184868:localhost"),
-            Some(Platform::Zalo)
-        );
-        assert_eq!(
-            Platform::from_member_id("@zalobot:localhost"),
-            Some(Platform::Zalo)
-        );
-        assert_eq!(Platform::from_member_id("@me:localhost"), None);
+        assert_eq!(text(&LinkState::Connected, Platform::Messenger), "M●");
+        assert_eq!(text(&LinkState::Offline, Platform::Discord), "D●");
     }
 
     #[test]
     fn platform_filter_cycles_cleanly() {
         let f = PlatformFilter::All;
         assert_eq!(f.next(), PlatformFilter::Messenger);
-        assert_eq!(f.next().next(), PlatformFilter::IMessage);
-        assert_eq!(f.next().next().next(), PlatformFilter::Zalo);
-        assert_eq!(f.next().next().next().next(), PlatformFilter::All);
+        assert_eq!(f.next().next(), PlatformFilter::Discord);
+        assert_eq!(f.next().next().next(), PlatformFilter::All);
+    }
+
+    #[test]
+    fn platforms_are_named_on_the_wire_and_read_back() {
+        assert_eq!(Platform::from_name("discord"), Some(Platform::Discord));
+        assert_eq!(Platform::from_name("messenger"), Some(Platform::Messenger));
+        assert_eq!(Platform::from_name("zalo"), None);
+        for p in [Platform::Messenger, Platform::Discord] {
+            assert_eq!(Platform::from_name(p.name()), Some(p));
+        }
+        assert_eq!(PlatformFilter::from_arg("d"), Some(PlatformFilter::Discord));
+        assert_eq!(PlatformFilter::from_arg("zalo"), None);
     }
 }

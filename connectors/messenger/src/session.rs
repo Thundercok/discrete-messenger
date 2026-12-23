@@ -36,7 +36,7 @@ impl std::fmt::Display for SessionError {
         match self {
             Self::Missing(p) => write!(
                 f,
-                "no saved session at {}: sign in with ./aio-messenger --direct login",
+                "no saved session at {}: sign in with ./discrete-messenger login",
                 p.display()
             ),
             Self::Exposed { path, mode } => write!(
@@ -48,12 +48,12 @@ impl std::fmt::Display for SessionError {
             Self::Unreadable(e) => write!(
                 f,
                 "the saved session cannot be read ({e}): sign in again with \
-                 ./aio-messenger --direct login --replace"
+                 ./discrete-messenger login --replace"
             ),
             Self::NotSignedIn => write!(
                 f,
                 "the saved cookies hold no signed-in account: sign in again with \
-                 ./aio-messenger --direct login --replace"
+                 ./discrete-messenger login --replace"
             ),
             Self::WouldReplace { path, same_account } => write!(
                 f,
@@ -74,16 +74,16 @@ pub struct Session {
     pub account: String,
 }
 
-/// `$AIO_MESSENGER_SESSION`, else `$XDG_CONFIG_HOME/aio/messenger/session.json`, else
-/// `~/.config/aio/messenger/session.json`. The variable is a path, never a secret.
+/// `$DM_MESSENGER_SESSION`, else `$XDG_CONFIG_HOME/discrete-messenger/messenger/session.json`, else
+/// `~/.config/discrete-messenger/messenger/session.json`. The variable is a path, never a secret.
 pub fn default_path() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("AIO_MESSENGER_SESSION") {
+    if let Some(p) = crate::settings::var("MESSENGER_SESSION") {
         return Some(p.into());
     }
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("aio/messenger/session.json"))
+    Some(base.join("discrete-messenger/messenger/session.json"))
 }
 
 pub fn account_of(jar: &Jar) -> Option<String> {
@@ -247,7 +247,7 @@ mod tests {
         assert!(matches!(load(&path), Err(SessionError::Missing(_))));
         let said = load(&path).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(
-            said.ends_with("sign in with ./aio-messenger --direct login"),
+            said.ends_with("sign in with ./discrete-messenger login"),
             "{said}"
         );
 
@@ -273,7 +273,7 @@ mod tests {
         assert!(!err.contains("secret-value"));
         assert!(
             err.starts_with("the saved session cannot be read (not a cookie list at line 1)")
-                && err.ends_with("./aio-messenger --direct login --replace"),
+                && err.ends_with("./discrete-messenger login --replace"),
             "{err}"
         );
         fs::remove_dir_all(dir).unwrap();

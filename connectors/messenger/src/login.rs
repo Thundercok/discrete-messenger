@@ -62,7 +62,7 @@ pub async fn run(path: &Path, replace: bool) -> Result<()> {
 fn signed_in_text(account: &str, path: &Path) -> String {
     format!(
         "Signed in as account {account}. Session saved to {} (mode 600).\n\
-         Start chatting with: ./aio-messenger --direct",
+         Start chatting with: ./discrete-messenger",
         path.display()
     )
 }
@@ -71,8 +71,8 @@ fn signed_in_text(account: &str, path: &Path) -> String {
 pub fn already_signed_in_text(path: &Path) -> String {
     format!(
         "Already signed in: a session is saved at {}.\n\
-         Start chatting: ./aio-messenger --direct · test it: ./aio-messenger --direct check\n\
-         Signed out by Meta? Sign in again over it: ./aio-messenger --direct login --replace",
+         Start chatting: ./discrete-messenger · test it: ./discrete-messenger check\n\
+         Signed out by Meta? Sign in again over it: ./discrete-messenger login --replace",
         path.display()
     )
 }
@@ -84,15 +84,14 @@ fn timed_out_text(last: Option<&str>, secs: u64) -> String {
         None => "the sign-in was not finished".into(),
     };
     format!(
-        "timed out after {secs} s: {why}. Run login again; AIO_LOGIN_TIMEOUT=600 gives \
+        "timed out after {secs} s: {why}. Run login again; DM_LOGIN_TIMEOUT=600 gives \
          10 minutes"
     )
 }
 
 fn timeout() -> Duration {
     Duration::from_secs(
-        std::env::var("AIO_LOGIN_TIMEOUT")
-            .ok()
+        crate::settings::var("LOGIN_TIMEOUT")
             .and_then(|v| v.parse().ok())
             .unwrap_or(300),
     )
@@ -286,14 +285,14 @@ fn to_jar(cookies: &[Value]) -> Result<Jar> {
     Jar::from_json(&Value::Array(kept).to_string()).context("building the cookie jar")
 }
 
-/// `$XDG_DATA_HOME/aio/messenger/chrome-profile`, else `~/.local/share/...`. The profile
+/// `$XDG_DATA_HOME/discrete-messenger/messenger/chrome-profile`, else `~/.local/share/...`. The profile
 /// keeps the browser signed in, so a later `login --replace` may not need the password.
 pub fn profile_dir() -> Result<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .context("HOME is not set")?;
-    Ok(base.join("aio/messenger/chrome-profile"))
+    Ok(base.join("discrete-messenger/messenger/chrome-profile"))
 }
 
 /// Why sign-in cannot open its browser window here: on Linux with neither an X nor a
@@ -312,7 +311,7 @@ fn no_screen(
     Some(format!(
         "sign-in opens a Chrome window, and this session has no screen (DISPLAY and \
          WAYLAND_DISPLAY are unset, as over plain SSH). Sign in on a computer with a screen \
-         with `./aio-messenger --direct login`, then copy the session file it saves to {} here \
+         with `./discrete-messenger login`, then copy the session file it saves to {} here \
          (for example with scp, keeping it mode 600: it is a secret, never paste it into a \
          chat). `ssh -X` with an X server on your side also works",
         session.display()
@@ -321,7 +320,7 @@ fn no_screen(
 
 pub fn find_chrome() -> Result<PathBuf> {
     pick_chrome(
-        std::env::var_os("AIO_CHROME"),
+        crate::settings::var("CHROME").map(std::ffi::OsString::from),
         std::env::var_os("PATH").unwrap_or_default(),
         |p| p.is_file(),
     )
@@ -348,7 +347,7 @@ fn pick_chrome(
         let p = PathBuf::from(p);
         if !exists(&p) {
             bail!(
-                "AIO_CHROME is set to {}, which is not a file; point it at the browser \
+                "DM_CHROME is set to {}, which is not a file; point it at the browser \
                  executable itself",
                 p.display()
             );
@@ -366,8 +365,8 @@ fn pick_chrome(
     }
     bail!(
         "sign-in needs Google Chrome or Chromium, and none was found (looked for {} in \
-         /Applications and on PATH). Install one, or set AIO_CHROME to a Chromium-based \
-         browser's executable, e.g. AIO_CHROME=/usr/bin/brave-browser",
+         /Applications and on PATH). Install one, or set DM_CHROME to a Chromium-based \
+         browser's executable, e.g. DM_CHROME=/usr/bin/brave-browser",
         PATH_BROWSERS.join(", ")
     )
 }
@@ -380,7 +379,7 @@ mod tests {
     fn login_ends_by_saying_what_to_run_next() {
         let ok = signed_in_text("100", Path::new("/s.json"));
         assert!(ok.contains("account 100") && ok.contains("/s.json"), "{ok}");
-        assert!(ok.ends_with("./aio-messenger --direct"), "{ok}");
+        assert!(ok.ends_with("./discrete-messenger"), "{ok}");
         let again = already_signed_in_text(Path::new("/s.json"));
         assert!(
             again.starts_with("Already signed in") && again.contains("/s.json"),
@@ -389,14 +388,14 @@ mod tests {
         assert!(again.ends_with("login --replace"), "{again}");
         let slow = timed_out_text(None, 300);
         assert!(slow.starts_with("timed out after 300 s"), "{slow}");
-        assert!(slow.contains("AIO_LOGIN_TIMEOUT=600"), "{slow}");
+        assert!(slow.contains("DM_LOGIN_TIMEOUT=600"), "{slow}");
         let refused = timed_out_text(Some("messenger.com answered Checkpoint"), 300);
         assert!(refused.contains("never accepted the session"), "{refused}");
     }
 
     #[test]
     fn without_a_screen_sign_in_says_how_to_bring_a_session_over() {
-        let p = Path::new("/home/u/.config/aio/messenger/session.json");
+        let p = Path::new("/home/u/.config/discrete-messenger/messenger/session.json");
         let why = no_screen(true, None, Some("".into()), p).unwrap();
         assert!(why.contains("no screen"), "{why}");
         assert!(why.contains("copy the session file"), "{why}");
@@ -414,12 +413,12 @@ mod tests {
         let none = pick_chrome(None, "/nowhere".into(), |_| false)
             .unwrap_err()
             .to_string();
-        assert!(none.contains("Install one, or set AIO_CHROME"), "{none}");
+        assert!(none.contains("Install one, or set DM_CHROME"), "{none}");
         let bad = pick_chrome(Some("/opt/chrom".into()), "".into(), |_| false)
             .unwrap_err()
             .to_string();
         assert!(
-            bad.contains("AIO_CHROME is set to /opt/chrom, which is not a file"),
+            bad.contains("DM_CHROME is set to /opt/chrom, which is not a file"),
             "{bad}"
         );
         let found = pick_chrome(None, "/a:/b".into(), |p| p == Path::new("/b/chromium")).unwrap();
