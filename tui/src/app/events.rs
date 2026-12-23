@@ -65,7 +65,16 @@ impl App {
             self.select_index(0);
             return true;
         };
-        if !self.connectors.all_listed() && self.started.elapsed() < INITIAL_CHAT_WAIT {
+        // A chat picked by hand while waiting wins over the one named on the command line.
+        if self.current_room.is_some() {
+            self.first_opened = true;
+            self.initial_chat = None;
+            return false;
+        }
+        let since = *self
+            .first_list_at
+            .get_or_insert_with(std::time::Instant::now);
+        if !self.connectors.all_listed() && since.elapsed() < INITIAL_CHAT_WAIT {
             return false;
         }
         self.first_opened = true;
@@ -86,6 +95,12 @@ impl App {
         };
         self.select_index(idx);
         true
+    }
+
+    /// Puts `p`'s connection news in the status line.
+    pub(super) fn show_connection(&mut self, p: Platform, s: &ConnectionStatus) {
+        self.status = connection_text(p, s);
+        self.link_status = Some((p, self.status.clone()));
     }
 
     /// Applies what the connectors sent since the last frame. Never blocks.
@@ -120,7 +135,7 @@ impl App {
                     } else {
                         self.reconnecting.remove(&p);
                     }
-                    self.status = connection_text(p, &s);
+                    self.show_connection(p, &s);
                 }
                 AppEvent::ConversationsLoaded => {
                     first_list |= !self.chats_listed;

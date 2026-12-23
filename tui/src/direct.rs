@@ -130,6 +130,10 @@ fn not_supported(platform: Platform, cmd: &Command) -> String {
 /// The log of `platform`'s connector: `$XDG_STATE_HOME/discrete-messenger/<name>-connector.log`,
 /// else under `~/.local/state`. For Messenger, `$DM_CONNECTOR_LOG` comes first.
 pub fn log_path(platform: Platform) -> Option<PathBuf> {
+    // Tests must not read (or report) the user's real log.
+    if cfg!(test) {
+        return None;
+    }
     if platform == Platform::Messenger {
         if let Some(p) = crate::settings::var("CONNECTOR_LOG") {
             return Some(p.into());
@@ -147,6 +151,10 @@ pub fn log_path(platform: Platform) -> Option<PathBuf> {
 /// `$DM_PINS`, else `$XDG_CONFIG_HOME/discrete-messenger/pins.json`, else
 /// `~/.config/discrete-messenger/pins.json`: the ids of pinned chats, nothing else.
 pub fn pins_path() -> Option<PathBuf> {
+    // Tests must not read or write the user's real pins.
+    if cfg!(test) {
+        return None;
+    }
     if let Some(p) = crate::settings::var("PINS") {
         return Some(p.into());
     }
@@ -225,6 +233,14 @@ impl Direct {
         let mut d = Self::with(Some(host), rx).for_platform(platform);
         d.spawn = Some((program.to_owned(), args.to_vec(), tx));
         Ok(d)
+    }
+
+    /// A connector that would not start: stopped, until `/reconnect` starts it.
+    pub fn unstarted(platform: Platform, program: &str, args: &[String]) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let mut d = Self::with(None, rx).for_platform(platform);
+        d.spawn = Some((program.to_owned(), args.to_vec(), tx));
+        d
     }
 
     /// A Messenger connector already started (or none, in tests); `for_platform` says
@@ -1117,6 +1133,13 @@ pub fn fetch_media(url: &str, name: &str) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tests_never_read_the_users_pins_or_log() {
+        assert_eq!(pins_path(), None);
+        assert_eq!(log_path(Platform::Messenger), None);
+        assert_eq!(log_path(Platform::Discord), None);
+    }
+
     #[test]
     fn links_are_found_without_the_sentence_around_them() {
         assert_eq!(

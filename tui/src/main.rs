@@ -106,7 +106,7 @@ fn connector_start_error(platform: Platform, program: &str, e: &io::Error) -> St
 }
 
 /// Starts each connector named on the command line (else Messenger's). One that will not
-/// start is reported in the app; none starting at all is an error.
+/// start is reported in the app and kept, stopped; none starting at all is an error.
 fn start_connectors(opts: &CliOptions) -> io::Result<(Connectors, Vec<(Platform, String)>)> {
     let wanted = if opts.connectors.is_empty() {
         vec![(Platform::Messenger, connector_program())]
@@ -116,16 +116,22 @@ fn start_connectors(opts: &CliOptions) -> io::Result<(Connectors, Vec<(Platform,
     let mut list = Vec::new();
     let mut errors = Vec::new();
     let mut kind = io::ErrorKind::Other;
+    let args = ["run".to_string()];
     for (platform, program) in wanted {
-        match direct::Direct::start(platform, &program, &["run".to_string()]) {
+        match direct::Direct::start(platform, &program, &args) {
             Ok(d) => list.push((platform, d)),
             Err(e) => {
                 kind = e.kind();
                 errors.push((platform, connector_start_error(platform, &program, &e)));
+                // Kept, stopped, so it has a status dot and /reconnect can start it.
+                list.push((
+                    platform,
+                    direct::Direct::unstarted(platform, &program, &args),
+                ));
             }
         }
     }
-    if list.is_empty() {
+    if errors.len() == list.len() {
         let why: Vec<String> = errors.into_iter().map(|(_, e)| e).collect();
         return Err(io::Error::new(kind, why.join("\n")));
     }

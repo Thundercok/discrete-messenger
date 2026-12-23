@@ -63,7 +63,7 @@ pub const MAX_INLINE_LINES: u16 = 24;
 const E2EE_STATUS: &str = "End-to-end encrypted: read-only, may look empty";
 const TYPED_QUIT_HINT: &str = "Text is typed: ^C clears it, then ^D quits";
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Focus {
     Chats,
     Search,
@@ -110,6 +110,11 @@ pub struct App {
     reconnecting: HashSet<Platform>,
     /// When this app started, to tell a slow first load from a stuck one.
     started: std::time::Instant,
+    /// The connection text last put in the status line, and whose: while it is still shown,
+    /// that connector's footer note would say the same thing twice.
+    link_status: Option<(Platform, String)>,
+    /// When the first chats arrived: the wait for a chat named on the command line starts here.
+    first_list_at: Option<std::time::Instant>,
     pub focus: Focus,
     pub filter: String,
     pub platform_filter: PlatformFilter,
@@ -179,13 +184,22 @@ impl App {
             first_opened: false,
             reconnecting: HashSet::new(),
             started: std::time::Instant::now(),
+            first_list_at: None,
+            link_status: None,
             focus: if zen { Focus::Input } else { Focus::Chats },
             filter: String::new(),
             platform_filter,
             links: connectors
-                .platforms()
-                .into_iter()
-                .map(|p| (p, LinkState::Checking))
+                .list
+                .iter()
+                .map(|(p, d)| {
+                    let state = if d.running() {
+                        LinkState::Checking
+                    } else {
+                        LinkState::Offline
+                    };
+                    (*p, state)
+                })
                 .collect(),
             inline_lines: inline_lines.clamp(MIN_INLINE_LINES, MAX_INLINE_LINES),
             input: String::new(),
@@ -263,17 +277,22 @@ impl App {
     /// A lasting note while a connector is not connected, kept in the footer after other
     /// status text replaces the one that said so (the dot alone is only a color).
     pub fn link_note(&self) -> Option<String> {
-        // Not while the status line itself is about the connection.
-        if self.status.contains("onnect") {
-            return None;
-        }
-        self.links.iter().find_map(|(p, l)| match l {
-            LinkState::Offline => Some(format!("{} not connected: /reconnect", p.label())),
-            LinkState::Checking if self.reconnecting.contains(p) => {
-                Some(format!("{} reconnecting…", p.label()))
-            }
-            _ => None,
-        })
+        // Not for a connector whose own connection text is the status line.
+        let shown = |p: &Platform| {
+            self.link_status
+                .as_ref()
+                .is_some_and(|(q, t)| q == p && *t == self.status)
+        };
+        self.links
+            .iter()
+            .filter(|(p, _)| !shown(p))
+            .find_map(|(p, l)| match l {
+                LinkState::Offline => Some(format!("{} not connected: /reconnect", p.label())),
+                LinkState::Checking if self.reconnecting.contains(p) => {
+                    Some(format!("{} reconnecting…", p.label()))
+                }
+                _ => None,
+            })
     }
 
     /// Why nothing can be typed into the chat on screen, shown where the input would be so a

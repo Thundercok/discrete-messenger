@@ -319,7 +319,7 @@ done
     assert_eq!(app.link_note(), None, "starting up is not reconnecting");
     app.reconnecting.insert(Platform::Messenger);
     assert_eq!(app.link_note().as_deref(), Some("Messenger reconnecting…"));
-    app.status = connection_text(
+    app.show_connection(
         Platform::Messenger,
         &ConnectionStatus::Reconnecting {
             attempt: 2,
@@ -908,4 +908,33 @@ fn chat_list_edge_cases_and_per_chat_notices_are_said_plainly() {
     assert_eq!(app.status, E2EE_STATUS, "the newest chat is encrypted");
     app.select_index(1);
     assert!(app.status.is_empty(), "Mẹ is not encrypted: {}", app.status);
+}
+
+#[test]
+fn the_link_note_is_hidden_only_by_its_own_connection_text() {
+    let mut app = test_app();
+    app.set_link(Platform::Messenger, LinkState::Offline);
+    app.status = "Opened Connect Club".into();
+    assert_eq!(
+        app.link_note().as_deref(),
+        Some("Messenger not connected: /reconnect"),
+        "a chat name is not connection text"
+    );
+    app.set_link(Platform::Discord, LinkState::Offline);
+    app.set_link(Platform::Messenger, LinkState::Checking);
+    app.reconnecting.insert(Platform::Messenger);
+    app.show_connection(
+        Platform::Messenger,
+        &ConnectionStatus::Reconnecting {
+            attempt: 1,
+            detail: None,
+        },
+    );
+    assert_eq!(
+        app.link_note().as_deref(),
+        Some("Discord not connected: /reconnect"),
+        "Messenger's status does not speak for Discord"
+    );
+    app.status = "Pinned".into();
+    assert_eq!(app.link_note().as_deref(), Some("Messenger reconnecting…"));
 }

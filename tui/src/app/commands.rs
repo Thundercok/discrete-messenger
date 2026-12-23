@@ -498,7 +498,7 @@ impl App {
 
 impl App {
     /// `/reconnect`: starts every stopped connector now, or only `which` (`messenger`).
-    fn reconnect(&mut self, which: Option<&str>) -> String {
+    pub(super) fn reconnect(&mut self, which: Option<&str>) -> String {
         let only = match which {
             None => None,
             Some(w) => match Platform::from_name(&w.to_lowercase()) {
@@ -522,7 +522,10 @@ impl App {
                 continue;
             }
             match d.reconnect() {
-                Ok(_) => started.push(*p),
+                Ok(_) => {
+                    started.push(*p);
+                    self.start_errors.retain(|(q, _)| q != p);
+                }
                 Err(e) => refused.push(format!("{}: {e}", p.label())),
             }
         }
@@ -534,7 +537,7 @@ impl App {
     }
 
     /// `/status`: how many chats, then one block per connector headed by its name.
-    fn status_report(&self) -> Vec<String> {
+    pub(super) fn status_report(&self) -> Vec<String> {
         let mut lines = vec![if self.chats_listed {
             format!("{} chats listed", self.rooms.len())
         } else {

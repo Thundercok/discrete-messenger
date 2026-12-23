@@ -35,7 +35,7 @@ discrete-messenger closes stdin and kills the process 2 s after `shutdown` if it
 
 | `event` | Fields |
 |---|---|
-| `hello` | `platform` (`messenger` or `discord`), `account`, `display_name` (optional), `commands` (optional: every `cmd` this connector understands; the host does not send others, and says the connector needs rebuilding). Always the first line. |
+| `hello` | `platform` (`messenger` or `discord`), `account`, `display_name` (optional), `commands` (optional: every `cmd` this connector understands; the host does not send others, and tells the user the connector does not support that command). Always the first line. |
 | `status` | `status` (`connecting`, `connected`, `reconnecting`, `auth_expired`, `disconnected`, `failed`), `attempt`, `detail` (optional, never secret) |
 | `conversations` | `conversations`: the full list, replacing what discrete-messenger had |
 | `conversation_updated` | `conversation`: one entry, merged |

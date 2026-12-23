@@ -257,6 +257,67 @@ done"#,
         let _ = (std::fs::remove_file(ml), std::fs::remove_file(dl));
     }
 
+    /// A running connector that never says anything.
+    fn silent() -> Direct {
+        let (tx, rx) = mpsc::channel();
+        let host = ConnectorHost::spawn("sh", &["-c".into(), "sleep 30".into()], Stdio::null(), tx)
+            .unwrap();
+        Direct::with(Some(host), rx)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_chat_picked_by_hand_during_the_wait_is_kept() {
+        let ml = temp("hand-m");
+        let mut app = app_with(
+            vec![
+                (
+                    Platform::Messenger,
+                    fake(Platform::Messenger, 10, &ml, false),
+                ),
+                (Platform::Discord, silent()),
+            ],
+            Some("nobody"),
+        );
+        wait_for(&mut app, "the Messenger chat", |a| a.rooms.len() == 1);
+        assert!(app.current_room.is_none(), "still waiting for Discord");
+        app.select_index(0);
+        app.focus = Focus::Chats;
+        app.started -= INITIAL_CHAT_WAIT * 2;
+        app.first_list_at = app.first_list_at.map(|t| t - INITIAL_CHAT_WAIT * 2);
+        app.handle_events();
+        assert_eq!(app.current_room.as_deref(), Some("messenger:1"));
+        assert_eq!(app.focus, Focus::Chats, "the hand pick is left alone");
+        assert!(!app.status.contains("nobody"), "{}", app.status);
+        drop(app);
+        let _ = std::fs::remove_file(ml);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_initial_chat_wait_starts_with_the_first_chat_list() {
+        let ml = temp("late-m");
+        let mut app = app_with(
+            vec![
+                (
+                    Platform::Messenger,
+                    fake(Platform::Messenger, 10, &ml, false),
+                ),
+                (Platform::Discord, silent()),
+            ],
+            Some("lan"),
+        );
+        // A slow start: the app has been up past the wait before any chat arrived.
+        app.started -= INITIAL_CHAT_WAIT * 2;
+        wait_for(&mut app, "the Messenger chat", |a| a.rooms.len() == 1);
+        assert!(
+            app.current_room.is_none(),
+            "the other connector still gets its wait"
+        );
+        drop(app);
+        let _ = std::fs::remove_file(ml);
+    }
+
     #[cfg(unix)]
     #[test]
     fn one_connector_stopping_keeps_the_others_chats() {
@@ -312,5 +373,36 @@ done"#,
         assert!(app.status.contains("boom"), "{}", app.status);
         drop(app);
         let _ = std::fs::remove_file(dl);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_connector_that_would_not_start_has_a_dot_and_starts_on_reconnect() {
+        let (ml, dl) = (temp("late-start-m"), temp("late-start-d"));
+        let script = format!(
+            "echo '{{\"v\":1,\"event\":\"hello\",\"platform\":\"messenger\",\"account\":\"a\"}}'\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; done",
+            ml.display()
+        );
+        let mut app = app_with(
+            vec![
+                (
+                    Platform::Messenger,
+                    Direct::unstarted(Platform::Messenger, "sh", &["-c".into(), script]),
+                ),
+                (Platform::Discord, fake(Platform::Discord, 20, &dl, false)),
+            ],
+            None,
+        );
+        assert_eq!(app.platforms(), [Platform::Messenger, Platform::Discord]);
+        assert_eq!(app.link(Platform::Messenger), LinkState::Offline);
+        assert!(!app.connectors.get(Platform::Messenger).unwrap().running());
+        app.start_errors = vec![(Platform::Messenger, "boom".into())];
+        let said = app.reconnect(Some("messenger"));
+        assert!(said.starts_with("Starting the Messenger"), "{said}");
+        assert!(app.connectors.get(Platform::Messenger).unwrap().running());
+        let status = app.status_report().join("\n");
+        assert!(!status.contains("did not start"), "{status}");
+        drop(app);
+        let _ = (std::fs::remove_file(ml), std::fs::remove_file(dl));
     }
 }
