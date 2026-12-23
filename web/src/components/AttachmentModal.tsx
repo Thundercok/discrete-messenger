@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { Attachment } from '../backend';
 
 interface AttachmentModalProps {
@@ -18,6 +18,30 @@ export function AttachmentModal({
   onSave,
   onClose,
 }: AttachmentModalProps) {
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    const isOpen = Boolean(attachment);
+    if (isOpen && !wasOpenRef.current) {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+      requestAnimationFrame(() => {
+        closeBtnRef.current?.focus();
+      });
+    } else if (!isOpen && wasOpenRef.current) {
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && prev.isConnected) {
+        prev.focus();
+      }
+    }
+    wasOpenRef.current = isOpen;
+  }, [attachment]);
+
   useEffect(() => {
     if (!attachment) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -35,7 +59,7 @@ export function AttachmentModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/45 flex items-start justify-center pt-16 px-4"
+      className="fixed inset-0 z-50 bg-black/45 flex items-start justify-center pt-16 px-4 overflow-hidden"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -59,15 +83,18 @@ export function AttachmentModal({
           <div className="shrink-0 flex items-center gap-3 text-xs">
             <button
               type="button"
+              aria-label={`Save ${attachment.name}`}
               onClick={() => onSave(attachment)}
-              className="text-sky-700 hover:underline dark:text-sky-400 whitespace-nowrap focus-visible:outline-none focus-visible:underline"
+              className="px-1.5 py-0.5 rounded-sm text-sky-700 hover:underline dark:text-sky-400 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
             >
               Save
             </button>
             <button
+              ref={closeBtnRef}
               type="button"
+              aria-label="Close attachment preview"
               onClick={onClose}
-              className="text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 whitespace-nowrap focus-visible:outline-none focus-visible:underline"
+              className="px-1.5 py-0.5 rounded-sm text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
             >
               Close (Esc)
             </button>

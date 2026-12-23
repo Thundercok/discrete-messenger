@@ -7,21 +7,19 @@ import {
   type ConnectionState,
   type Message,
 } from './backend';
-import { ChatList } from './components/ChatList';
-import { MessageLog } from './components/MessageLog';
-import {
-  MessageComposer,
-  type ComposerMode,
-} from './components/MessageComposer';
 import { ChatPickerModal } from './components/ChatPickerModal';
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
 import { AttachmentModal } from './components/AttachmentModal';
 import { SettingsModal } from './components/SettingsModal';
 import { LockScreen } from './components/LockScreen';
+import { NormalView } from './normal/NormalView';
+import { CodeCover } from './covers/code/CodeCover';
 import { ChatSheet, type EditingTarget } from './sheet/ChatSheet';
 import { CoverSheet } from './sheet/CoverSheet';
 import { sheetTabs, type Row } from './sheet/rows';
 import {
+  CODE_COVER_FAVICON,
+  CODE_COVER_TITLE,
   DISGUISE_FAVICON,
   DISGUISE_HEADER,
   DISGUISE_TITLE,
@@ -143,20 +141,16 @@ export function App() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [loadingMoreChats, setLoadingMoreChats] = useState(false);
-  const [focusTrigger, setFocusTrigger] = useState(0);
 
   // Step 2 states
-  const [composerMode, setComposerMode] = useState<ComposerMode | null>(null);
   const [commandOutput, setCommandOutput] = useState<CommandOutput | null>(null);
   const [findResults, setFindResults] = useState<FindResults | null>(null);
-  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(
-    null,
-  );
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(
     null,
   );
   const [openAttachment, setOpenAttachment] = useState<Attachment | null>(null);
   const [contextMenu, setContextMenu] = useState<ActiveContextMenu | null>(null);
+  const sheetScrollByChatRef = useRef<Record<string, number>>({});
 
   const [settings, setSettings] = useState<Settings>(() =>
     loadSettings(typeof localStorage !== 'undefined' ? localStorage : null),
@@ -289,24 +283,24 @@ export function App() {
   const handleUnlock = useCallback(() => {
     setLocked(false);
     setView('chat');
-    setFocusTrigger((n) => n + 1);
   }, []);
 
-  // Keep browser tab title & favicon stable in disguise mode
+  // Keep browser tab title & favicon stable in disguise mode and code cover
   useEffect(() => {
     if (settings.disguise) {
-      document.title = DISGUISE_TITLE;
+      const isCodeCover = view === 'cover' && settings.cover === 'code';
+      document.title = isCodeCover ? CODE_COVER_TITLE : DISGUISE_TITLE;
       let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
       if (!link) {
         link = document.createElement('link');
         link.rel = 'icon';
         document.head.appendChild(link);
       }
-      link.href = DISGUISE_FAVICON;
+      link.href = isCodeCover ? CODE_COVER_FAVICON : DISGUISE_FAVICON;
     } else {
       document.title = 'Local';
     }
-  }, [settings.disguise]);
+  }, [settings.disguise, settings.cover, view]);
 
   // Global unlock shortcut when in disguise cover view
   useEffect(() => {
@@ -458,13 +452,6 @@ export function App() {
     lockApp,
   ]);
 
-  // Clear highlight smoothly after 2.5 seconds
-  useEffect(() => {
-    if (!highlightedMessageId) return;
-    const t = setTimeout(() => setHighlightedMessageId(null), 2500);
-    return () => clearTimeout(t);
-  }, [highlightedMessageId]);
-
   // When locked (non-disguise), unmount ALL chat content completely from DOM (drafts stay in memory)
   if (!settings.disguise && locked) {
     return <LockScreen reason={lockReason} onUnlock={handleUnlock} />;
@@ -515,12 +502,21 @@ export function App() {
   if (settings.disguise && view === 'cover') {
     return (
       <>
-        <CoverSheet
-          title={DISGUISE_HEADER}
-          status={sheetStatusText}
-          onStatusClick={handleSheetStatusClick}
-          onSettingsClick={() => setSettingsOpen(true)}
-        />
+        {settings.cover === 'code' ? (
+          <CodeCover
+            title={CODE_COVER_TITLE}
+            status={sheetStatusText}
+            onStatusClick={handleSheetStatusClick}
+            onSettingsClick={() => setSettingsOpen(true)}
+          />
+        ) : (
+          <CoverSheet
+            title={DISGUISE_HEADER}
+            status={sheetStatusText}
+            onStatusClick={handleSheetStatusClick}
+            onSettingsClick={() => setSettingsOpen(true)}
+          />
+        )}
         <SettingsModal
           open={settingsOpen}
           soundEnabled={soundEnabled}
@@ -533,12 +529,16 @@ export function App() {
           canAuth={backend.capabilities.auth}
           hasKey={backend.hasKey()}
           disguiseEnabled={settings.disguise}
+          cover={settings.cover}
           unlockCombo={settings.combo}
           lastErrors={snapshot.lastErrors}
           onSignIn={handleSignIn}
           onSignOut={handleSignOut}
           onToggleDisguise={() =>
             setSettings((prev) => ({ ...prev, disguise: !prev.disguise }))
+          }
+          onCoverChange={(cover) =>
+            setSettings((prev) => ({ ...prev, cover }))
           }
           onUnlockComboChange={(combo) =>
             setSettings((prev) => ({ ...prev, combo }))
@@ -581,11 +581,8 @@ export function App() {
     setActiveChatId(chatId);
     backend.openChat(chatId);
     backend.markChatRead(chatId, readReceiptsEnabled);
-    setComposerMode(null);
     setFindResults(null);
-    setHighlightedMessageId(null);
     setContextMenu(null);
-    setFocusTrigger((n) => n + 1);
   };
 
   const handleDraftChange = (value: string) => {
@@ -806,7 +803,7 @@ export function App() {
         const flags: string[] = [];
         if (activeChat.pinned) flags.push('pinned');
         if (muted) flags.push('muted');
-        if (activeChat.e2eeReadOnly) flags.push('e2ee-read-only');
+        if (activeChat.e2eeReadOnly) flags.push('read-only');
         const lines = [
           `Connection    : ${snapshot.connectionState}`,
           `Chat          : ${getChatLabel(activeChat)}${flags.length ? ` (${flags.join(', ')})` : ''}`,
@@ -911,7 +908,6 @@ export function App() {
         }
         setFindResults({ chatId: activeChat.id, query: rest, matches });
         if (matches.length > 0) {
-          setHighlightedMessageId(matches[0].messageId);
           setCommandOutput(null);
         } else {
           showInfo(`No matches for "${rest}" in this chat.`);
@@ -990,22 +986,16 @@ export function App() {
         }
         if (activeChat.e2eeReadOnly) {
           showError(
-            activeChat.e2eeReason ?? 'Cannot send in a read-only encrypted chat.',
+            activeChat.e2eeReason ?? 'Cannot send in a read-only chat.',
           );
           return false;
         }
-        let targetId: string | undefined;
-        if (composerMode?.kind === 'reply') {
-          targetId = composerMode.messageId;
-        } else {
-          const newest = [...messages].reverse().find((m) => !m.unsent);
-          targetId = newest?.id;
-        }
+        const newest = [...messages].reverse().find((m) => !m.unsent);
+        const targetId = newest?.id;
         if (!targetId) {
           showError('No message to reply to.');
           return false;
         }
-        setComposerMode(null);
         setCommandOutput(null);
         void backend.sendMessage(activeChat.id, rest, targetId).catch((err) => {
           showError(err instanceof Error ? err.message : 'Send failed.');
@@ -1078,26 +1068,20 @@ export function App() {
           showError('Usage: /edit TEXT');
           return false;
         }
-        let target: Message | undefined;
-        if (composerMode?.kind === 'edit') {
-          target = messages.find((m) => m.id === composerMode.messageId);
-        } else {
-          target = [...messages]
-            .reverse()
-            .find(
-              (m) =>
-                m.senderId === snapshot.selfId &&
-                m.status === 'sent' &&
-                !m.unsent,
-            );
-        }
+        const target = [...messages]
+          .reverse()
+          .find(
+            (m) =>
+              m.senderId === snapshot.selfId &&
+              m.status === 'sent' &&
+              !m.unsent,
+          );
         if (!target) {
           showError('No editable sent message from you in this chat.');
           return false;
         }
         try {
           backend.editMessage(activeChat.id, target.id, rest);
-          setComposerMode(null);
           setCommandOutput(null);
           return true;
         } catch (err) {
@@ -1109,8 +1093,7 @@ export function App() {
       case 'unsend': {
         if (activeChat.e2eeReadOnly) {
           showError(
-            activeChat.e2eeReason ??
-              'Cannot unsend in a read-only encrypted chat.',
+            activeChat.e2eeReason ?? 'Cannot unsend in a read-only chat.',
           );
           return false;
         }
@@ -1195,7 +1178,10 @@ export function App() {
     }
   };
 
-  const handleComposerSubmit = (rawText: string): boolean => {
+  const handleComposerSubmit = (
+    rawText: string,
+    replyToId?: string,
+  ): boolean => {
     if (!activeChat) return false;
     const parsed = parseComposerInput(rawText);
     if (parsed.kind === 'empty') return false;
@@ -1208,33 +1194,17 @@ export function App() {
 
     if (activeChat.e2eeReadOnly) {
       showError(
-        activeChat.e2eeReason ??
-          'End-to-end encrypted chat is read-only; cannot send messages.',
+        activeChat.e2eeReason ?? 'This chat is read-only; cannot send messages.',
       );
       return false;
     }
 
-    if (composerMode?.kind === 'edit') {
-      try {
-        backend.editMessage(activeChat.id, composerMode.messageId, messageText);
-        setComposerMode(null);
-        setCommandOutput(null);
-        return true;
-      } catch (err) {
-        showError(err instanceof Error ? err.message : 'Cannot edit message.');
-        return false;
-      }
-    }
-
-    const replyToId =
-      composerMode?.kind === 'reply' ? composerMode.messageId : undefined;
-    if (replyToId) {
-      setComposerMode(null);
-    }
     setCommandOutput(null);
-    void backend.sendMessage(activeChat.id, messageText, replyToId).catch((err) => {
-      showError(err instanceof Error ? err.message : 'Send failed.');
-    });
+    void backend
+      .sendMessage(activeChat.id, messageText, replyToId)
+      .catch((err) => {
+        showError(err instanceof Error ? err.message : 'Send failed.');
+      });
     return true;
   };
 
@@ -1410,18 +1380,7 @@ export function App() {
         label: 'Reply',
         hint: '/reply',
         onSelect: () => {
-          if (settings.disguise) {
-            setSheetReplyToId(msg.id);
-          } else {
-            setComposerMode({
-              kind: 'reply',
-              messageId: msg.id,
-              indexFromNewest: n,
-              senderId: msg.senderId,
-              preview: previewText(msg, 64),
-            });
-            setFocusTrigger((v) => v + 1);
-          }
+          setSheetReplyToId(msg.id);
         },
       });
     }
@@ -1444,21 +1403,11 @@ export function App() {
         label: 'Edit',
         hint: '/edit',
         onSelect: () => {
-          if (settings.disguise) {
-            const rowNum = activeMessages.length - n + 2;
-            setSheetReplyToId(null);
-            setStashedDraft(draftsByChat[chat.id] ?? '');
-            setSheetEditing({ messageId: msg.id, rowNum });
-            setDraftsByChat((prev) => ({ ...prev, [chat.id]: msg.text }));
-          } else {
-            setComposerMode({
-              kind: 'edit',
-              messageId: msg.id,
-              indexFromNewest: n,
-            });
-            setDraftsByChat((prev) => ({ ...prev, [chat.id]: msg.text }));
-            setFocusTrigger((v) => v + 1);
-          }
+          const rowNum = activeMessages.length - n + 2;
+          setSheetReplyToId(null);
+          setStashedDraft(draftsByChat[chat.id] ?? '');
+          setSheetEditing({ messageId: msg.id, rowNum });
+          setDraftsByChat((prev) => ({ ...prev, [chat.id]: msg.text }));
         },
       });
     }
@@ -1587,12 +1536,6 @@ export function App() {
     };
   };
 
-  const activeDisplayName = activeChat ? getChatLabel(activeChat) : '';
-  const activeMembersList =
-    activeChat && activeChat.kind === 'group'
-      ? activeChat.memberIds.map((id) => getPersonLabel(id)).join(', ')
-      : null;
-
   const menuProps = buildContextMenuProps();
 
   if (settings.disguise) {
@@ -1706,6 +1649,12 @@ export function App() {
           onSettingsClick={() => setSettingsOpen(true)}
           replyToId={sheetReplyToId}
           onCancelReply={() => setSheetReplyToId(null)}
+          savedScrollTop={
+            activeChat ? sheetScrollByChatRef.current[activeChat.id] : undefined
+          }
+          onScrollTopChange={(chatId, top) => {
+            sheetScrollByChatRef.current[chatId] = top;
+          }}
         />
 
         <ChatPickerModal
@@ -1738,12 +1687,16 @@ export function App() {
           canAuth={backend.capabilities.auth}
           hasKey={backend.hasKey()}
           disguiseEnabled={settings.disguise}
+          cover={settings.cover}
           unlockCombo={settings.combo}
           lastErrors={snapshot.lastErrors}
           onSignIn={handleSignIn}
           onSignOut={handleSignOut}
           onToggleDisguise={() =>
             setSettings((prev) => ({ ...prev, disguise: !prev.disguise }))
+          }
+          onCoverChange={(cover) =>
+            setSettings((prev) => ({ ...prev, cover }))
           }
           onUnlockComboChange={(combo) =>
             setSettings((prev) => ({ ...prev, combo }))
@@ -1803,14 +1756,16 @@ export function App() {
               <div className="sheet-dialog-actions">
                 <button
                   type="button"
-                  className="sheet-btn"
+                  aria-label="Cancel removal"
+                  className="sheet-btn focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#107c41]"
                   onClick={() => setSheetConfirm(null)}
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
-                  className="sheet-btn danger"
+                  aria-label="Confirm removal"
+                  className="sheet-btn danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#107c41]"
                   onClick={() => {
                     const target = sheetConfirm;
                     setSheetConfirm(null);
@@ -1852,14 +1807,16 @@ export function App() {
               <div className="sheet-dialog-actions">
                 <button
                   type="button"
-                  className="sheet-btn"
+                  aria-label="Cancel sign in"
+                  className="sheet-btn focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#107c41]"
                   onClick={() => setSignInPromptOpen(false)}
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
-                  className="sheet-btn primary"
+                  aria-label="Sign in"
+                  className="sheet-btn primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#107c41]"
                   onClick={handleSignIn}
                 >
                   Sign in
@@ -1873,234 +1830,190 @@ export function App() {
   }
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-zinc-50 text-zinc-900 dark:bg-[#111214] dark:text-zinc-100 text-[13px] leading-[1.5]">
-      <ChatList
+    <div className="relative h-screen w-full overflow-hidden">
+      <NormalView
+        selfId={snapshot.selfId}
         chats={snapshot.chats}
+        messages={activeMessages}
         activeChatId={activeChat?.id ?? ''}
-        draftsByChat={draftsByChat}
+        connectionState={snapshot.connectionState}
         hasMoreChats={snapshot.hasMoreChats}
         loadingMoreChats={loadingMoreChats}
+        loadingOlder={loadingOlder}
         theme={theme}
-        hideNames={hideNames}
         getChatLabel={getChatLabel}
+        getPersonLabel={getPersonLabel}
         onSelectChat={handleSelectChat}
-        onChatContextMenu={(chat, x, y) =>
-          setContextMenu({ kind: 'chat', chat, x, y })
-        }
         onLoadMoreChats={() => void handleLoadMoreChats(false)}
-        onOpenPicker={() => setPickerOpen(true)}
+        onLoadOlder={() => {
+          if (activeChat) void handleLoadOlderForChat(activeChat.id, false);
+        }}
+        onSend={(text, replyToId) => {
+          handleComposerSubmit(text, replyToId);
+        }}
+        onEdit={(messageId, text) => {
+          if (!activeChat) return;
+          try {
+            backend.editMessage(activeChat.id, messageId, text);
+            setCommandOutput(null);
+          } catch (err) {
+            showError(err instanceof Error ? err.message : 'Cannot edit message.');
+          }
+        }}
+        onRetry={(messageId) => {
+          if (!activeChat) return;
+          setCommandOutput(null);
+          void backend.retryMessage(activeChat.id, messageId).catch((err) => {
+            showError(err instanceof Error ? err.message : 'Retry failed.');
+          });
+        }}
+        onReact={(messageId, emoji) => {
+          if (!activeChat) return;
+          try {
+            backend.addReaction(activeChat.id, messageId, emoji);
+            setCommandOutput(null);
+          } catch (err) {
+            showError(err instanceof Error ? err.message : 'Cannot react.');
+          }
+        }}
+        onUnreact={(messageId) => {
+          if (!activeChat) return;
+          try {
+            const removed = backend.removeReaction(activeChat.id, messageId);
+            const n = getIndexFromNewest(activeMessages, messageId);
+            showInfo(
+              removed
+                ? `Removed your reaction from message #${n}.`
+                : `No reaction from you on message #${n}.`,
+            );
+          } catch (err) {
+            showError(err instanceof Error ? err.message : 'Cannot unreact.');
+          }
+        }}
+        onUnsend={(messageId) => {
+          if (!activeChat) return;
+          const target = activeMessages.find((m) => m.id === messageId);
+          if (!target) return;
+          const n = getIndexFromNewest(activeMessages, messageId);
+          requestConfirmedAction('unsend', activeChat, target, n);
+        }}
+        onDeleteForMe={(messageId) => {
+          if (!activeChat) return;
+          const target = activeMessages.find((m) => m.id === messageId);
+          if (!target) return;
+          const n = getIndexFromNewest(activeMessages, messageId);
+          requestConfirmedAction('delete', activeChat, target, n);
+        }}
+        onTogglePin={(chatId) => {
+          const chat = snapshot.chats.find((c) => c.id === chatId);
+          if (!chat) return;
+          const label = getChatLabel(chat);
+          if (chat.pinned) {
+            backend.unpinChat(chatId);
+            showInfo(`Unpinned ${label}.`);
+          } else {
+            backend.pinChat(chatId);
+            showInfo(`Pinned ${label}.`);
+          }
+        }}
+        onMute={(chatId, durationMs) => {
+          const chat = snapshot.chats.find((c) => c.id === chatId);
+          if (!chat) return;
+          backend.muteChat(chatId, durationMs);
+          showInfo(`Muted ${getChatLabel(chat)}.`);
+        }}
+        onUnmute={(chatId) => {
+          const chat = snapshot.chats.find((c) => c.id === chatId);
+          if (!chat) return;
+          backend.unmuteChat(chatId);
+          showInfo(`Unmuted ${getChatLabel(chat)}.`);
+        }}
+        onReconnect={() => {
+          void backend.reconnect();
+        }}
+        onOpenSettings={() => setSettingsOpen(true)}
         onToggleTheme={() =>
           setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))
         }
-        onToggleHideNames={() => setHideNames((prev) => !prev)}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onLock={() => lockApp('Locked manually.')}
       />
 
-      <main className="flex-1 min-w-0 h-full flex flex-col">
-        {activeChat ? (
-          <>
-            <header className="px-4 py-2.5 border-b border-zinc-200 dark:border-zinc-800 flex items-baseline justify-between gap-4 shrink-0">
-              <div className="min-w-0 flex items-baseline gap-3">
-                <h1 className="font-semibold text-zinc-950 dark:text-zinc-50 truncate">
-                  {activeDisplayName}
-                </h1>
-                {activeMembersList && (
-                  <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                    {activeMembersList}
-                  </span>
-                )}
-                {activeChat.e2eeReadOnly && (
-                  <span className="text-xs text-zinc-500 dark:text-zinc-400 whitespace-nowrap shrink-0">
-                    end-to-end encrypted · read-only
-                  </span>
-                )}
-              </div>
-
-              <div className="shrink-0 flex items-center gap-3 text-xs text-zinc-500 dark:text-zinc-400">
-                {activeChat.pinned && <span>pinned</span>}
-                {backend.isChatMuted(activeChat) && <span>muted</span>}
-              </div>
-            </header>
-
-            {snapshot.connectionState !== 'connected' && (
-              <div
-                role="status"
-                className={`px-4 py-1.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-4 text-xs shrink-0 ${
-                  snapshot.connectionState === 'reconnecting'
-                    ? 'bg-amber-50/70 text-amber-900 dark:bg-amber-950/30 dark:text-amber-200'
-                    : 'bg-red-50/70 text-red-800 dark:bg-red-950/30 dark:text-red-300'
-                }`}
-              >
-                <span>
-                  {snapshot.connectionState === 'disconnected' &&
-                    'Connection lost — sending and live updates are paused.'}
-                  {snapshot.connectionState === 'reconnecting' &&
-                    'Reconnecting…'}
-                  {snapshot.connectionState === 'signed_out' &&
-                    'Signed out — sending and live updates are paused.'}
+      {((findResults && activeChat && findResults.chatId === activeChat.id) ||
+        commandOutput) && (
+        <div
+          className="fixed bottom-16 right-4 z-30 w-full max-w-lg flex flex-col gap-2 pointer-events-none px-2"
+          aria-live="polite"
+        >
+          {findResults && activeChat && findResults.chatId === activeChat.id && (
+            <div className="pointer-events-auto border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#16181b] text-zinc-800 dark:text-zinc-200 shadow-lg rounded-md px-3 py-2 text-xs max-h-44 flex flex-col">
+              <div className="flex items-center justify-between gap-3 pb-1.5 text-zinc-600 dark:text-zinc-400">
+                <span className="truncate">
+                  /find &quot;{findResults.query}&quot; —{' '}
+                  <span className="tabular-nums">
+                    {findResults.matches.length}
+                  </span>{' '}
+                  match{findResults.matches.length === 1 ? '' : 'es'}
                 </span>
-
-                {snapshot.connectionState === 'disconnected' && (
-                  <button
-                    type="button"
-                    onClick={() => void backend.reconnect()}
-                    className="shrink-0 underline underline-offset-4 whitespace-nowrap focus-visible:outline-none"
-                  >
-                    Reconnect
-                  </button>
-                )}
-                {snapshot.connectionState === 'signed_out' && (
-                  <div className="shrink-0 flex items-center gap-3">
-                    {backend.capabilities.auth && backend.hasKey() && (
-                      <button
-                        type="button"
-                        onClick={handleSignIn}
-                        className="underline underline-offset-4 whitespace-nowrap focus-visible:outline-none font-semibold"
-                      >
-                        Sign in
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setSettingsOpen(true)}
-                      className="underline underline-offset-4 whitespace-nowrap focus-visible:outline-none"
-                    >
-                      Settings
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <MessageLog
-              chat={activeChat}
-              messages={activeMessages}
-              selfId={snapshot.selfId}
-              getPersonLabel={getPersonLabel}
-              loadingOlder={loadingOlder}
-              highlightedMessageId={highlightedMessageId}
-              onLoadOlder={() => void handleLoadOlderForChat(activeChat.id, false)}
-              onMessageContextMenu={(message, indexFromNewest, x, y) =>
-                setContextMenu({
-                  kind: 'message',
-                  chatId: activeChat.id,
-                  message,
-                  indexFromNewest,
-                  x,
-                  y,
-                })
-              }
-            />
-
-            {findResults && findResults.chatId === activeChat.id && (
-              <div className="border-t border-zinc-200 dark:border-zinc-800 bg-zinc-100/70 dark:bg-[#16181b] px-4 py-2 text-xs shrink-0 max-h-44 flex flex-col">
-                <div className="flex items-center justify-between gap-3 pb-1.5 text-zinc-600 dark:text-zinc-400">
-                  <span className="truncate">
-                    /find &quot;{findResults.query}&quot; —{' '}
-                    <span className="tabular-nums">
-                      {findResults.matches.length}
-                    </span>{' '}
-                    match{findResults.matches.length === 1 ? '' : 'es'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFindResults(null);
-                      setHighlightedMessageId(null);
-                    }}
-                    className="shrink-0 hover:text-zinc-950 dark:hover:text-zinc-100 whitespace-nowrap focus-visible:outline-none focus-visible:underline"
-                  >
-                    Close
-                  </button>
-                </div>
-                {findResults.matches.length > 0 && (
-                  <div className="overflow-y-auto space-y-0.5">
-                    {findResults.matches.map((m) => (
-                      <button
-                        key={m.messageId}
-                        type="button"
-                        onClick={() => setHighlightedMessageId(m.messageId)}
-                        className="w-full text-left px-1.5 py-1 hover:bg-zinc-200/70 dark:hover:bg-zinc-800/70 flex items-baseline gap-2.5 truncate"
-                      >
-                        <span className="shrink-0 text-sky-700 dark:text-sky-400 tabular-nums">
-                          #{m.indexFromNewest}
-                        </span>
-                        <span className="shrink-0 text-zinc-500 tabular-nums">
-                          {formatShortTime(m.timestamp)}
-                        </span>
-                        <span className="shrink-0 font-semibold text-zinc-700 dark:text-zinc-300">
-                          {getPersonLabel(m.senderId)}
-                        </span>
-                        <span className="truncate text-zinc-700 dark:text-zinc-300">
-                          {m.snippet}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {commandOutput && (
-              <div
-                role="status"
-                className={`border-t border-zinc-200 dark:border-zinc-800 px-4 py-2 text-xs shrink-0 max-h-56 overflow-y-auto flex items-start justify-between gap-4 ${
-                  commandOutput.kind === 'error'
-                    ? 'bg-red-50/70 text-red-800 dark:bg-red-950/25 dark:text-red-300'
-                    : 'bg-zinc-100/70 text-zinc-700 dark:bg-[#16181b] dark:text-zinc-300'
-                }`}
-              >
-                <div className="min-w-0 flex-1 whitespace-pre-wrap break-words space-y-0.5">
-                  {commandOutput.lines.map((line, i) => (
-                    <div key={i}>{line}</div>
-                  ))}
-                </div>
                 <button
                   type="button"
-                  onClick={() => setCommandOutput(null)}
-                  className="shrink-0 text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 whitespace-nowrap focus-visible:outline-none focus-visible:underline"
+                  aria-label="Close find results"
+                  onClick={() => setFindResults(null)}
+                  className="shrink-0 px-1 rounded-sm hover:text-zinc-950 dark:hover:text-zinc-100 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
                 >
                   Close
                 </button>
               </div>
-            )}
-
-            <MessageComposer
-              chat={activeChat}
-              selfId={snapshot.selfId}
-              getPersonLabel={getPersonLabel}
-              draft={draftsByChat[activeChat.id] ?? ''}
-              activeMode={composerMode}
-              onCancelMode={() => setComposerMode(null)}
-              onDraftChange={handleDraftChange}
-              onSubmit={handleComposerSubmit}
-              focusTrigger={focusTrigger}
-            />
-          </>
-        ) : (
-          <div className="flex-1 flex flex-col items-center justify-center gap-3 text-xs text-zinc-500">
-            <div>
-              {snapshot.connectionState === 'signed_out'
-                ? 'Signed out — sign in to load your chats.'
-                : snapshot.connectionState === 'reconnecting'
-                  ? 'Connecting…'
-                  : 'No chats available.'}
-            </div>
-            {snapshot.connectionState === 'signed_out' &&
-              backend.capabilities.auth &&
-              backend.hasKey() && (
-                <button
-                  type="button"
-                  onClick={handleSignIn}
-                  className="px-3 py-1.5 border border-sky-600 text-sky-700 dark:border-sky-400 dark:text-sky-300 hover:bg-sky-500/10"
-                >
-                  Sign in (opens Chrome)
-                </button>
+              {findResults.matches.length > 0 && (
+                <div className="overflow-y-auto space-y-0.5">
+                  {findResults.matches.map((m) => (
+                    <div
+                      key={m.messageId}
+                      className="w-full text-left px-1.5 py-1 flex items-baseline gap-2.5 truncate"
+                    >
+                      <span className="shrink-0 text-sky-700 dark:text-sky-400 tabular-nums">
+                        #{m.indexFromNewest}
+                      </span>
+                      <span className="shrink-0 text-zinc-500 tabular-nums">
+                        {formatShortTime(m.timestamp)}
+                      </span>
+                      <span className="shrink-0 font-semibold text-zinc-700 dark:text-zinc-300">
+                        {getPersonLabel(m.senderId)}
+                      </span>
+                      <span className="truncate text-zinc-700 dark:text-zinc-300">
+                        {m.snippet}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               )}
-          </div>
-        )}
-      </main>
+            </div>
+          )}
+
+          {commandOutput && (
+            <div
+              role="status"
+              className={`pointer-events-auto border shadow-lg rounded-md px-3 py-2 text-xs max-h-52 overflow-y-auto flex items-start justify-between gap-4 ${
+                commandOutput.kind === 'error'
+                  ? 'border-red-300 dark:border-red-800 bg-red-50 text-red-800 dark:bg-[#2a1518] dark:text-red-300'
+                  : 'border-zinc-300 dark:border-zinc-700 bg-zinc-50 text-zinc-800 dark:bg-[#16181b] dark:text-zinc-200'
+              }`}
+            >
+              <div className="min-w-0 flex-1 whitespace-pre-wrap break-words space-y-0.5">
+                {commandOutput.lines.map((line, i) => (
+                  <div key={i}>{line}</div>
+                ))}
+              </div>
+              <button
+                type="button"
+                aria-label="Close command output"
+                onClick={() => setCommandOutput(null)}
+                className="shrink-0 px-1 rounded-sm text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+              >
+                Close
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       <ChatPickerModal
         open={pickerOpen}
@@ -2108,19 +2021,13 @@ export function App() {
         activeChatId={activeChat?.id ?? ''}
         getChatLabel={getChatLabel}
         onSelect={handleSelectChat}
-        onClose={() => {
-          setPickerOpen(false);
-          setFocusTrigger((n) => n + 1);
-        }}
+        onClose={() => setPickerOpen(false)}
       />
 
       <AttachmentModal
         attachment={openAttachment}
         onSave={handleSaveAttachment}
-        onClose={() => {
-          setOpenAttachment(null);
-          setFocusTrigger((n) => n + 1);
-        }}
+        onClose={() => setOpenAttachment(null)}
       />
 
       <SettingsModal
@@ -2135,12 +2042,16 @@ export function App() {
         canAuth={backend.capabilities.auth}
         hasKey={backend.hasKey()}
         disguiseEnabled={settings.disguise}
+        cover={settings.cover}
         unlockCombo={settings.combo}
         lastErrors={snapshot.lastErrors}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
         onToggleDisguise={() =>
           setSettings((prev) => ({ ...prev, disguise: !prev.disguise }))
+        }
+        onCoverChange={(cover) =>
+          setSettings((prev) => ({ ...prev, cover }))
         }
         onUnlockComboChange={(combo) =>
           setSettings((prev) => ({ ...prev, combo }))
@@ -2160,23 +2071,9 @@ export function App() {
           });
         }}
         onSetConnectionState={handleSetConnectionState}
-        onClose={() => {
-          setSettingsOpen(false);
-          setFocusTrigger((n) => n + 1);
-        }}
+        onLock={() => lockApp('Locked manually.')}
+        onClose={() => setSettingsOpen(false)}
       />
-
-      {menuProps && (
-        <ContextMenu
-          x={menuProps.x}
-          y={menuProps.y}
-          header={menuProps.header}
-          quickReactions={menuProps.quickReactions}
-          onQuickReact={menuProps.onQuickReact}
-          items={menuProps.items}
-          onClose={() => setContextMenu(null)}
-        />
-      )}
     </div>
   );
 }

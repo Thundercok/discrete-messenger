@@ -50,6 +50,8 @@ export interface ChatSheetProps {
   statusNotice?: string | null;
   onStatusClick: () => void;
   onSettingsClick: () => void;
+  savedScrollTop?: number;
+  onScrollTopChange?: (chatId: string, scrollTop: number) => void;
 }
 
 export function ChatSheet({
@@ -79,6 +81,8 @@ export function ChatSheet({
   statusNotice,
   onStatusClick,
   onSettingsClick,
+  savedScrollTop,
+  onScrollTopChange,
 }: ChatSheetProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [tabOffset, setTabOffset] = useState(0);
@@ -116,11 +120,16 @@ export function ChatSheet({
   const isReadOnlyChat = Boolean(activeChat?.e2eeReadOnly);
   const isEditing = Boolean(editingTarget);
 
-  // Keep active tab visible when switching chats
+  // Keep active tab visible and focus composer when switching chats
   useEffect(() => {
     setSelected(null);
     setSearchQuery('');
     if (!activeChat) return;
+    if (!activeChat.e2eeReadOnly) {
+      requestAnimationFrame(() => {
+        formulaInputRef.current?.focus();
+      });
+    }
     const idx = tabs.findIndex((t) => t.id === activeChat.id);
     if (idx >= 0) {
       setTabOffset((prev) => {
@@ -150,18 +159,29 @@ export function ChatSheet({
     }
   }, [editingTarget, replyToId]);
 
-  // Preserve scroll position when prepending older messages; scroll to bottom on new chat or new tail message
+  // Preserve scroll position when prepending older messages or returning from cover; scroll to bottom on new chat or new tail message
   useLayoutEffect(() => {
     const host = scrollHostRef.current;
     const chatId = activeChat?.id ?? '';
     const prev = prevTopRef.current;
     if (host) {
-      if (prev.chatId === chatId && allRows.length > prev.count && host.scrollTop < 60 && prev.scrollHeight > 0) {
+      if (
+        prev.chatId === chatId &&
+        allRows.length > prev.count &&
+        host.scrollTop < 60 &&
+        prev.scrollHeight > 0
+      ) {
         const delta = host.scrollHeight - prev.scrollHeight;
         if (delta > 0) {
           host.scrollTop += delta;
         }
-      } else if (prev.chatId !== chatId || allRows.length > prev.count) {
+      } else if (prev.chatId !== chatId) {
+        if (savedScrollTop !== undefined) {
+          host.scrollTop = savedScrollTop;
+        } else {
+          bottomRef.current?.scrollIntoView({ block: 'end' });
+        }
+      } else if (allRows.length > prev.count) {
         bottomRef.current?.scrollIntoView({ block: 'end' });
       }
       prevTopRef.current = {
@@ -170,7 +190,7 @@ export function ChatSheet({
         chatId,
       };
     }
-  }, [activeChat?.id, allRows.length]);
+  }, [activeChat?.id, allRows.length, savedScrollTop]);
 
   useEffect(() => {
     if (flashedRow === null) return;
@@ -248,6 +268,9 @@ export function ChatSheet({
   };
 
   const handleScroll = (e: UIEvent<HTMLDivElement>) => {
+    if (activeChat) {
+      onScrollTopChange?.(activeChat.id, e.currentTarget.scrollTop);
+    }
     if (
       e.currentTarget.scrollTop === 0 &&
       activeChat?.hasOlderMessages &&

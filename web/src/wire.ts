@@ -178,7 +178,7 @@ export function mapWireConn(conn: WireConn): ConnectionState {
   }
 }
 
-function mapWireChat(wc: WireChat, prev?: Chat): Chat {
+export function mapWireChat(wc: WireChat, prev?: Chat): Chat {
   return {
     id: wc.id,
     kind: wc.is_group ? 'group' : 'dm',
@@ -187,12 +187,12 @@ function mapWireChat(wc: WireChat, prev?: Chat): Chat {
     unreadCount: wc.unread,
     pinned: wc.pinned,
     mutedUntil: wc.muted_until_ms > 0 ? wc.muted_until_ms : null,
-    e2eeReadOnly: wc.e2ee || !wc.can_send,
-    e2eeReason: wc.e2ee
-      ? 'End-to-end encrypted chat. Read-only in this client.'
-      : !wc.can_send
-        ? 'This chat is read-only.'
-        : undefined,
+    e2eeReadOnly: !wc.can_send,
+    e2eeReason: !wc.can_send
+      ? wc.e2ee
+        ? "Encrypted chat. Sending here isn't set up yet."
+        : 'This chat is read-only.'
+      : undefined,
     typingUserIds: prev?.typingUserIds ?? [],
     hasOlderMessages: prev?.hasOlderMessages ?? true,
     lastActivityAt: wc.last_activity_ms,

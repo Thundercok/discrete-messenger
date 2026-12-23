@@ -102,9 +102,70 @@ describe('disguise', () => {
       combo: 'Alt+Shift+X',
       hideNames: true,
       readReceipts: false,
+      cover: 'sheet' as const,
     };
     saveSettings(storage, custom);
     expect(loadSettings(storage)).toEqual(custom);
+  });
+
+  it('old saved settings without cover load as sheet and preserve other fields', () => {
+    const map = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+    };
+    map.set(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        disguise: false,
+        combo: 'Ctrl+Alt+K',
+        hideNames: true,
+        readReceipts: false,
+      }),
+    );
+    expect(loadSettings(storage)).toEqual({
+      disguise: false,
+      combo: 'Ctrl+Alt+K',
+      hideNames: true,
+      readReceipts: false,
+      cover: 'sheet',
+    });
+  });
+
+  it('cover code round-trips and unknown cover falls back to sheet', () => {
+    const map = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+    };
+    const withCode = {
+      ...DEFAULT_SETTINGS,
+      cover: 'code' as const,
+    };
+    saveSettings(storage, withCode);
+    expect(loadSettings(storage)).toEqual(withCode);
+
+    map.set(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        disguise: true,
+        combo: 'Ctrl+Shift+Space',
+        hideNames: true,
+        readReceipts: false,
+        cover: 'terminal',
+      }),
+    );
+    expect(loadSettings(storage)).toEqual({
+      disguise: true,
+      combo: 'Ctrl+Shift+Space',
+      hideNames: true,
+      readReceipts: false,
+      cover: 'sheet',
+    });
   });
 });
 

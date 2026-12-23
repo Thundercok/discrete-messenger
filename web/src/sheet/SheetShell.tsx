@@ -188,6 +188,7 @@ export function SheetShell({
           <button
             key={label}
             type="button"
+            aria-label={label}
             className={`sheet-ribbon-tab${label === 'Home' ? ' active' : ''}`}
           >
             {label}
@@ -319,6 +320,7 @@ export function SheetShell({
             key={tab.id}
             type="button"
             title={tab.label}
+            aria-label={tab.label}
             className={`sheet-tab${tab.id === activeTab ? ' active' : ''}${
               tab.bold ? ' bold' : ''
             }`}
@@ -360,6 +362,7 @@ export function SheetShell({
           <button
             type="button"
             className="sheet-status-btn"
+            aria-label={`Status: ${status}`}
             onClick={onStatusClick}
           >
             {status}

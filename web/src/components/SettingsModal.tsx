@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { BackendErrorEntry, ConnectionState } from '../backend';
+import type { CoverKind } from '../disguise/disguise';
 import type { NotificationSupportStatus } from '../utils/sound';
 import { AccountButtons, type AccountConfirm } from './AccountButtons';
 
@@ -15,17 +16,20 @@ interface SettingsModalProps {
   canAuth?: boolean;
   hasKey?: boolean;
   disguiseEnabled?: boolean;
+  cover?: CoverKind;
   unlockCombo?: string;
   lastErrors?: BackendErrorEntry[];
   onSignIn?: () => void;
   onSignOut?: () => void;
   onToggleDisguise?: () => void;
+  onCoverChange?: (cover: CoverKind) => void;
   onUnlockComboChange?: (combo: string) => void;
   onToggleSound: () => void;
   onToggleNotifications: () => void;
   onToggleReadReceipts: () => void;
   onToggleHideNames: () => void;
   onSetConnectionState: (state: ConnectionState) => void;
+  onLock?: () => void;
   onClose: () => void;
 }
 
@@ -48,22 +52,48 @@ export function SettingsModal({
   canAuth = false,
   hasKey = true,
   disguiseEnabled = false,
+  cover = 'sheet',
   unlockCombo = 'Ctrl+Shift+Space',
   lastErrors = [],
   onSignIn,
   onSignOut,
   onToggleDisguise,
+  onCoverChange,
   onUnlockComboChange,
   onToggleSound,
   onToggleNotifications,
   onToggleReadReceipts,
   onToggleHideNames,
   onSetConnectionState,
+  onLock,
   onClose,
 }: SettingsModalProps) {
   const [confirming, setConfirming] = useState<AccountConfirm>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+
   useEffect(() => {
     if (!open) setConfirming(null);
+  }, [open]);
+
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+      requestAnimationFrame(() => {
+        closeBtnRef.current?.focus();
+      });
+    } else if (!open && wasOpenRef.current) {
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && prev.isConnected) {
+        prev.focus();
+      }
+    }
+    wasOpenRef.current = open;
   }, [open]);
 
   useEffect(() => {
@@ -84,6 +114,10 @@ export function SettingsModal({
   const isSignedOut = connectionState === 'signed_out';
   const isConnecting = connectionState === 'reconnecting';
 
+  const focusRingCls = disguiseEnabled
+    ? 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#107c41] focus-visible:ring-offset-1'
+    : 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:ring-offset-1';
+
   const activeToggleCls = disguiseEnabled
     ? 'border-[#107c41] text-[#107c41] bg-[#e1f0e7]/60'
     : 'border-sky-600 text-sky-700 dark:border-sky-400 dark:text-sky-300';
@@ -102,7 +136,7 @@ export function SettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/35 flex items-start justify-center pt-14 px-4"
+      className="fixed inset-0 z-50 bg-black/35 flex items-start justify-center pt-10 pb-6 px-4 overflow-hidden"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -113,10 +147,10 @@ export function SettingsModal({
       aria-label="Settings"
     >
       <div
-        className={`w-full max-w-md max-h-[82vh] flex flex-col border shadow-lg text-xs ${
+        className={`w-full max-w-md max-h-[84vh] flex flex-col border shadow-lg text-xs ${
           disguiseEnabled
             ? 'border-[#d2d0ce] bg-white text-[#242424]'
-            : 'border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#16181b]'
+            : 'border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#16181b] text-zinc-900 dark:text-zinc-100'
         }`}
         style={
           disguiseEnabled
@@ -144,9 +178,11 @@ export function SettingsModal({
             Settings
           </span>
           <button
+            ref={closeBtnRef}
             type="button"
+            aria-label="Close settings"
             onClick={onClose}
-            className={`whitespace-nowrap focus-visible:outline-none focus-visible:underline ${
+            className={`px-1.5 py-0.5 rounded-sm whitespace-nowrap ${focusRingCls} ${
               disguiseEnabled
                 ? 'text-[#605e5c] hover:text-[#242424]'
                 : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100'
@@ -227,9 +263,10 @@ export function SettingsModal({
                   <button
                     type="button"
                     role="switch"
+                    aria-label="Toggle sound"
                     aria-checked={soundEnabled}
                     onClick={onToggleSound}
-                    className={`px-2.5 py-1 border whitespace-nowrap shrink-0 transition-colors ${
+                    className={`px-2.5 py-1 border whitespace-nowrap shrink-0 transition-colors ${focusRingCls} ${
                       soundEnabled ? activeToggleCls : inactiveToggleCls
                     }`}
                   >
@@ -253,9 +290,10 @@ export function SettingsModal({
                   <button
                     type="button"
                     role="switch"
+                    aria-label="Toggle notifications"
                     aria-checked={notificationsEnabled}
                     onClick={onToggleNotifications}
-                    className={`px-2.5 py-1 border whitespace-nowrap shrink-0 transition-colors ${
+                    className={`px-2.5 py-1 border whitespace-nowrap shrink-0 transition-colors ${focusRingCls} ${
                       notificationsEnabled ? activeToggleCls : inactiveToggleCls
                     }`}
                   >
@@ -283,9 +321,10 @@ export function SettingsModal({
               <button
                 type="button"
                 role="switch"
+                aria-label="Toggle read receipts"
                 aria-checked={readReceiptsEnabled}
                 onClick={onToggleReadReceipts}
-                className={`px-2.5 py-1 border whitespace-nowrap shrink-0 transition-colors ${
+                className={`px-2.5 py-1 border whitespace-nowrap shrink-0 transition-colors ${focusRingCls} ${
                   readReceiptsEnabled ? activeToggleCls : inactiveToggleCls
                 }`}
               >
@@ -313,15 +352,37 @@ export function SettingsModal({
               <button
                 type="button"
                 role="switch"
+                aria-label="Toggle hide names"
                 aria-checked={hideNames}
                 onClick={onToggleHideNames}
-                className={`px-2.5 py-1 border whitespace-nowrap shrink-0 transition-colors ${
+                className={`px-2.5 py-1 border whitespace-nowrap shrink-0 transition-colors ${focusRingCls} ${
                   hideNames ? activeToggleCls : inactiveToggleCls
                 }`}
               >
                 {hideNames ? 'On' : 'Off'}
               </button>
             </div>
+
+            {!disguiseEnabled && onLock && (
+              <div className="flex items-center justify-between gap-4 py-1">
+                <div>
+                  <div className="text-zinc-900 dark:text-zinc-100">
+                    Lock screen
+                  </div>
+                  <div className="text-[11px] text-zinc-500">
+                    Hide all chat content now (or press Esc)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Lock now"
+                  onClick={onLock}
+                  className={`px-2.5 py-1 border whitespace-nowrap shrink-0 transition-colors ${focusRingCls} ${inactiveToggleCls} hover:border-zinc-500 dark:hover:border-zinc-500`}
+                >
+                  Lock
+                </button>
+              </div>
+            )}
           </div>
 
           {onToggleDisguise && (
@@ -347,21 +408,67 @@ export function SettingsModal({
                     Sheet view
                   </div>
                   <div className="text-[11px] text-zinc-500">
-                    Use the spreadsheet layout and cover sheet
+                    Use the spreadsheet layout and cover screen
                   </div>
                 </div>
                 <button
                   type="button"
                   role="switch"
+                  aria-label="Toggle sheet view"
                   aria-checked={disguiseEnabled}
                   onClick={onToggleDisguise}
-                  className={`px-2.5 py-1 border whitespace-nowrap shrink-0 transition-colors ${
+                  className={`px-2.5 py-1 border whitespace-nowrap shrink-0 transition-colors ${focusRingCls} ${
                     disguiseEnabled ? activeToggleCls : inactiveToggleCls
                   }`}
                 >
                   {disguiseEnabled ? 'On' : 'Off'}
                 </button>
               </div>
+
+              {onCoverChange && (
+                <div className="flex items-center justify-between gap-4 py-1">
+                  <div
+                    className={
+                      disguiseEnabled
+                        ? 'text-[#242424]'
+                        : 'text-zinc-900 dark:text-zinc-100'
+                    }
+                  >
+                    Cover screen
+                  </div>
+                  <div
+                    className="flex items-center gap-1.5 shrink-0"
+                    role="radiogroup"
+                    aria-label="Cover screen"
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-label="Spreadsheet cover screen"
+                      aria-checked={cover === 'sheet'}
+                      onClick={() => onCoverChange('sheet')}
+                      className={`px-2.5 py-1 border whitespace-nowrap transition-colors ${focusRingCls} ${
+                        cover === 'sheet' ? activeToggleCls : inactiveToggleCls
+                      }`}
+                    >
+                      Spreadsheet
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-label="Code editor cover screen"
+                      aria-checked={cover === 'code'}
+                      onClick={() => onCoverChange('code')}
+                      className={`px-2.5 py-1 border whitespace-nowrap transition-colors ${focusRingCls} ${
+                        cover === 'code' ? activeToggleCls : inactiveToggleCls
+                      }`}
+                    >
+                      Code editor
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {onUnlockComboChange && (
                 <div className="flex items-center justify-between gap-4 py-1">
                   <div
@@ -375,9 +482,10 @@ export function SettingsModal({
                   </div>
                   <input
                     type="text"
+                    aria-label="Return shortcut"
                     value={unlockCombo}
                     onChange={(e) => onUnlockComboChange(e.target.value)}
-                    className={`w-40 px-2 py-1 border text-[11px] ${
+                    className={`w-40 px-2 py-1 border text-[11px] ${focusRingCls} ${
                       disguiseEnabled
                         ? 'border-[#c8c6c4] bg-white text-[#242424]'
                         : 'border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100'
@@ -435,8 +543,9 @@ export function SettingsModal({
                     <button
                       key={opt.value}
                       type="button"
+                      aria-label={`Simulate connection: ${opt.label}`}
                       onClick={() => onSetConnectionState(opt.value)}
-                      className={`px-2.5 py-1.5 border text-left transition-colors whitespace-nowrap ${
+                      className={`px-2.5 py-1.5 border text-left transition-colors whitespace-nowrap ${focusRingCls} ${
                         active
                           ? disguiseEnabled
                             ? 'border-[#107c41] bg-[#e1f0e7] text-[#107c41] font-semibold'

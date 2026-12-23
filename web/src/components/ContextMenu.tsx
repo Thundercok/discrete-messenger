@@ -30,7 +30,30 @@ export function ContextMenu({
   sheetMode = false,
 }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
   const [pos, setPos] = useState({ left: x, top: y });
+
+  useEffect(() => {
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const firstBtn = menuRef.current?.querySelector<HTMLButtonElement>('button');
+    firstBtn?.focus();
+
+    return () => {
+      const prev = previousFocusRef.current;
+      if (!prev || !prev.isConnected) return;
+      const active = document.activeElement;
+      if (
+        !active ||
+        active === document.body ||
+        (menuRef.current && menuRef.current.contains(active))
+      ) {
+        prev.focus();
+      }
+    };
+  }, []);
 
   useLayoutEffect(() => {
     const el = menuRef.current;
@@ -92,15 +115,16 @@ export function ContextMenu({
         {quickReactions && quickReactions.length > 0 && onQuickReact && (
           <div className="px-2 py-1.5 border-b border-[#e1dfdd] flex items-center justify-between gap-0.5">
             {quickReactions.map((emoji) => (
-              <button
+                <button
                 key={emoji}
                 type="button"
                 role="menuitem"
+                aria-label={`React ${emoji}`}
                 onClick={() => {
                   onQuickReact(emoji);
                   onClose();
                 }}
-                className="px-1.5 py-1 hover:bg-[#f3f2f1] rounded-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#107c41]"
+                className="px-1.5 py-1 hover:bg-[#f3f2f1] rounded-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#107c41]"
                 title={`React ${emoji}`}
               >
                 {emoji}
@@ -115,11 +139,12 @@ export function ContextMenu({
               key={item.id}
               type="button"
               role="menuitem"
+              aria-label={item.label}
               onClick={() => {
                 item.onSelect();
                 onClose();
               }}
-              className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-4 hover:bg-[#f3f2f1] transition-colors focus-visible:outline-none ${
+              className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-4 hover:bg-[#f3f2f1] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#107c41] ${
                 item.danger ? 'text-[#a4262c]' : 'text-[#242424]'
               }`}
             >
@@ -149,11 +174,12 @@ export function ContextMenu({
               key={emoji}
               type="button"
               role="menuitem"
+              aria-label={`React ${emoji}`}
               onClick={() => {
                 onQuickReact(emoji);
                 onClose();
               }}
-              className="px-2 py-1 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-500"
+              className="px-2 py-1 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
               title={`React ${emoji}`}
             >
               {emoji}
@@ -168,11 +194,12 @@ export function ContextMenu({
             key={item.id}
             type="button"
             role="menuitem"
+            aria-label={item.label}
             onClick={() => {
               item.onSelect();
               onClose();
             }}
-            className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-4 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-500 ${
+            className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-4 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-500 ${
               item.danger
                 ? 'text-red-700 dark:text-red-400'
                 : 'text-zinc-800 dark:text-zinc-200'

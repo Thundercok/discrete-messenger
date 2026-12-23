@@ -2,12 +2,14 @@ import type { BackendErrorEntry, BackendSnapshot } from '../backendTypes';
 import type { WireConn } from '../wire';
 
 export type View = 'chat' | 'cover';
+export type CoverKind = 'sheet' | 'code';
 
 export interface Settings {
   disguise: boolean;
   combo: string;
   hideNames: boolean;
   readReceipts: boolean;
+  cover: CoverKind;
 }
 
 export const SETTINGS_STORAGE_KEY = 'dm.settings';
@@ -19,12 +21,19 @@ export const DISGUISE_FAVICON =
   encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="2" fill="#107c41"/></svg>',
   );
+export const CODE_COVER_TITLE = 'budget-service';
+export const CODE_COVER_FAVICON =
+  'data:image/svg+xml,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="2" fill="#6b7280"/></svg>',
+  );
 
 export const DEFAULT_SETTINGS: Settings = {
   disguise: true,
   combo: 'Ctrl+Shift+Space',
   hideNames: false,
   readReceipts: true,
+  cover: 'sheet',
 };
 
 export function initialView(hadKeyInUrl: boolean, saved: View | null): View {
@@ -142,6 +151,10 @@ export function loadSettings(
         typeof parsed.readReceipts === 'boolean'
           ? parsed.readReceipts
           : DEFAULT_SETTINGS.readReceipts,
+      cover:
+        parsed.cover === 'sheet' || parsed.cover === 'code'
+          ? parsed.cover
+          : DEFAULT_SETTINGS.cover,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

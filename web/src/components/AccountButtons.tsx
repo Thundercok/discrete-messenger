@@ -20,44 +20,54 @@ export function AccountButtons({
   onSignIn,
   onSignOut,
 }: AccountButtonsProps) {
+  const focusRingCls = disguise
+    ? 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#107c41] focus-visible:ring-offset-1'
+    : 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:ring-offset-1';
+
+  const signInLabel = signedOut
+    ? 'Sign in'
+    : confirming === 'signin'
+      ? 'Confirm re-sign in'
+      : 'Re-sign in';
+
+  const signOutLabel = confirming === 'signout' ? 'Confirm sign out' : 'Sign out';
+
   return (
     <div className="flex items-center gap-2 shrink-0">
       {onSignIn && (
         <button
           type="button"
+          aria-label={signInLabel}
           disabled={disabled}
           onClick={() =>
             signedOut || confirming === 'signin'
               ? onSignIn()
               : onConfirming('signin')
           }
-          className={`px-2.5 py-1 border whitespace-nowrap transition-colors disabled:opacity-50 ${
+          className={`px-2.5 py-1 border whitespace-nowrap transition-colors disabled:opacity-50 ${focusRingCls} ${
             disguise
               ? 'border-[#107c41] bg-[#107c41] text-white hover:bg-[#0d6836]'
               : 'border-sky-600 bg-sky-600 text-white hover:bg-sky-700'
           }`}
         >
-          {signedOut
-            ? 'Sign in'
-            : confirming === 'signin'
-              ? 'Confirm re-sign in'
-              : 'Re-sign in'}
+          {signInLabel}
         </button>
       )}
       {onSignOut && !signedOut && (
         <button
           type="button"
+          aria-label={signOutLabel}
           disabled={disabled}
           onClick={() =>
             confirming === 'signout' ? onSignOut() : onConfirming('signout')
           }
-          className={`px-2.5 py-1 border whitespace-nowrap transition-colors disabled:opacity-50 ${
+          className={`px-2.5 py-1 border whitespace-nowrap transition-colors disabled:opacity-50 ${focusRingCls} ${
             disguise
               ? 'border-[#c8c6c4] text-[#a4262c] hover:bg-[#f3f2f1]'
               : 'border-zinc-300 dark:border-zinc-700 text-red-700 dark:text-red-400 hover:bg-zinc-200/50 dark:hover:bg-zinc-800'
           }`}
         >
-          {confirming === 'signout' ? 'Confirm sign out' : 'Sign out'}
+          {signOutLabel}
         </button>
       )}
     </div>

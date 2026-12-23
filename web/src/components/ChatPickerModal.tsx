@@ -31,6 +31,9 @@ export function ChatPickerModal({
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const selectedOnCloseRef = useRef(false);
+  const wasOpenRef = useRef(false);
 
   const matches = useMemo(() => {
     return chats.filter((chat) => {
@@ -40,13 +43,25 @@ export function ChatPickerModal({
   }, [chats, query, getChatLabel]);
 
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
+      selectedOnCloseRef.current = false;
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
       setQuery('');
       setSelectedIndex(0);
       requestAnimationFrame(() => {
         inputRef.current?.focus();
       });
+    } else if (!open && wasOpenRef.current) {
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (!selectedOnCloseRef.current && prev && prev.isConnected) {
+        prev.focus();
+      }
     }
+    wasOpenRef.current = open;
   }, [open]);
 
   useEffect(() => {
@@ -83,6 +98,7 @@ export function ChatPickerModal({
       e.preventDefault();
       const chosen = matches[selectedIndex];
       if (chosen) {
+        selectedOnCloseRef.current = true;
         onSelect(chosen.id);
         onClose();
       }
@@ -125,8 +141,9 @@ export function ChatPickerModal({
             />
             <button
               type="button"
+              aria-label="Close sheet picker"
               onClick={onClose}
-              className="text-[11px] text-[#605e5c] hover:text-[#242424] px-1.5"
+              className="text-[11px] text-[#605e5c] hover:text-[#242424] px-1.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#107c41]"
             >
               Esc
             </button>
@@ -148,12 +165,14 @@ export function ChatPickerModal({
                   <button
                     key={chat.id}
                     type="button"
+                    aria-label={displayName}
                     onMouseEnter={() => setSelectedIndex(idx)}
                     onClick={() => {
+                      selectedOnCloseRef.current = true;
                       onSelect(chat.id);
                       onClose();
                     }}
-                    className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 text-[12px] ${
+                    className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 text-[12px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#107c41] ${
                       isHighlighted
                         ? 'bg-[#e1f0e7] text-[#107c41]'
                         : 'text-[#323130] hover:bg-[#f3f2f1]'
@@ -191,9 +210,10 @@ export function ChatPickerModal({
             <div className="border-t border-[#e1dfdd] px-3 py-2 bg-[#faf9f8] flex justify-end">
               <button
                 type="button"
+                aria-label="Load more sheets"
                 disabled={loadingMoreChats}
                 onClick={onLoadMoreChats}
-                className="text-[11px] text-[#107c41] hover:underline disabled:opacity-50"
+                className="text-[11px] text-[#107c41] hover:underline disabled:opacity-50 px-1 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#107c41]"
               >
                 {loadingMoreChats ? 'Loading…' : 'Load more sheets'}
               </button>
@@ -255,12 +275,14 @@ export function ChatPickerModal({
                 <button
                   key={chat.id}
                   type="button"
+                  aria-label={displayName}
                   onMouseEnter={() => setSelectedIndex(idx)}
                   onClick={() => {
+                    selectedOnCloseRef.current = true;
                     onSelect(chat.id);
                     onClose();
                   }}
-                  className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 text-[13px] ${
+                  className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-500 ${
                     isHighlighted
                       ? 'bg-zinc-200 dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50'
                       : 'text-zinc-700 dark:text-zinc-300'
