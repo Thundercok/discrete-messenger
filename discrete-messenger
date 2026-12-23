@@ -158,6 +158,55 @@ direct_doctor() {
   echo "result:    $verdict"
 }
 
+# The web app needs building when web/dist is missing or older than anything it is built from.
+web_stale() {
+  local dist="$ROOT/web/dist/index.html"
+  [[ -f "$dist" ]] || return 0
+  [[ -n "$(find "$ROOT/web/src" "$ROOT/web/index.html" "$ROOT"/web/package*.json(N) \
+    -type f -newer "$dist" 2>/dev/null)" ]]
+}
+
+build_web() {
+  web_stale || return 0
+  if ! command -v npm >/dev/null 2>&1; then
+    echo "discrete-messenger: web needs Node.js (npm) to build the web app" >&2
+    exit 1
+  fi
+  echo "discrete-messenger: building the web app..." >&2
+  (cd "$ROOT/web" && npm ci && npm run build) >&2 || exit 1
+}
+
+# Start the bridge, open its one-line URL in the browser, and wait until it stops. The URL
+# carries the key: it is read through a pipe and never written to a file.
+run_web() {
+  local pid url="" start=$SECONDS rc=0
+  coproc "$TUI_BIN" --web --web-root "$ROOT/web/dist" "$@"
+  pid=$!
+  trap 'kill $pid 2>/dev/null || true' INT TERM HUP
+  if ! IFS= read -r -t 30 -p url; then
+    if (( SECONDS - start >= 30 )); then
+      echo "discrete-messenger: the web app did not start within 30 seconds" >&2
+      kill $pid 2>/dev/null || true
+      wait $pid 2>/dev/null || true
+      exit 1
+    fi
+    # It stopped first and has said why on stderr.
+    wait $pid || rc=$?
+    exit $rc
+  fi
+  echo "Open: $url   (Ctrl+C stops)"
+  if command -v open >/dev/null 2>&1; then
+    open "$url" || true
+  fi
+  wait $pid || rc=$?
+  # A trapped signal ends `wait` early: wait again for the bridge to finish.
+  while kill -0 $pid 2>/dev/null; do
+    rc=0
+    wait $pid || rc=$?
+  done
+  exit $rc
+}
+
 usage() {
   cat <<EOF
 usage: $SELF [command]
@@ -166,6 +215,7 @@ usage: $SELF [command]
   $SELF [CHAT]              start the TUI, opening CHAT if given (part of a name)
   $SELF --only P [CHAT]     the same, with only platform P's chats (messenger)
   $SELF -s [CHAT]           the same, full screen (-l 16: a taller dock, 6-24 lines)
+  $SELF web [--port N]      the same in the browser (Ctrl+C stops)
   $SELF doctor              setup and sign-in report for bug reports (no secrets)
   $SELF logout              delete the saved session
   login, logout, check and path take a platform first (default messenger; the only one yet)
@@ -225,10 +275,10 @@ if [[ "${1:-}" == --only ]]; then
   ONLY="$2"
   shift 2
 fi
-# login, logout, check, path and doctor take an optional platform word: messenger, or one
-# to come.
+# login, logout, check, path, doctor and web take an optional platform word: messenger, or
+# one to come.
 case "${1:-}" in
-  login|logout|check|path|doctor)
+  login|logout|check|path|doctor|web)
     if [[ -n "${2:-}" && "$2" != -* ]]; then
       (( ${PLATFORMS[(Ie)$2]} )) || not_yet "$2"
       set -- "$1" "${@:3}"
@@ -258,19 +308,30 @@ case "${1:-}" in
     exit 0
     ;;
 esac
+web=0
+if [[ "${1:-}" == web ]]; then
+  web=1
+  shift
+fi
 # `$SELF -- --help` passes --help to the TUI; the TUI itself takes no `--`.
 [[ "${1:-}" == -- ]] && shift
 # One --connector per platform with a saved session (only Messenger so far).
+# Web mode always attaches Messenger so the browser can sign in directly if no session exists yet.
 connectors=()
-if [[ -f "$(session_file)" && ( -z "$ONLY" || "$ONLY" == messenger ) ]]; then
+if [[ ( -f "$(session_file)" || "$web" -eq 1 ) && ( -z "$ONLY" || "$ONLY" == messenger ) ]]; then
   connectors+=(--connector "messenger=$CONNECTOR_BIN")
 fi
 # Without a saved session the TUI could only show a sign-in error, so say what to do here.
-if (( ! ${#connectors} )) && (( ! ${@[(I)(-h|--help|-V|--version)]} )); then
+if (( ! web )) && (( ! ${#connectors} )) && (( ! ${@[(I)(-h|--help|-V|--version)]} )); then
   echo "discrete-messenger: no Messenger session yet. Sign in first:" >&2
   echo "  $SELF login" >&2
   echo "(it opens a Chrome window; the session is saved to $(session_file))" >&2
   exit 1
 fi
 ensure_built "$TUI_BIN" "$ROOT/tui/Cargo.toml"
+# The TUI's help and version need no web app.
+if (( web )) && (( ! ${@[(I)(-h|--help|-V|--version)]} )); then
+  build_web
+  run_web "${connectors[@]}" "$@"
+fi
 exec "$TUI_BIN" "${connectors[@]}" "$@"

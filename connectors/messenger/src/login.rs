@@ -130,6 +130,7 @@ async fn poll(ws: &mut Ws) -> Result<Jar> {
     let web = Web::new()?;
     let mut id = 0u64;
     let mut last: Option<String> = None;
+    let mut nudged_messenger = false;
     loop {
         let cookies = get_cookies(ws, &mut id)
             .await
@@ -147,12 +148,28 @@ async fn poll(ws: &mut Ws) -> Result<Jar> {
                 eprintln!("Cookies found, but not accepted yet ({verdict}); still waiting.");
                 last = Some(verdict);
             }
+        } else if !nudged_messenger && signed_in_facebook(&cookies) {
+            nudged_messenger = true;
+            eprintln!("Signed in on facebook.com; opening messenger.com to complete handshake.");
+            let _ = open_tab(ws, &mut id, LOGIN_URL).await;
         }
         if Instant::now() >= deadline {
             bail!(timed_out_text(last.as_deref(), timeout().as_secs()));
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
+}
+
+async fn open_tab(ws: &mut Ws, id: &mut u64, url: &str) -> Result<()> {
+    *id += 1;
+    ws.send(Message::Text(
+        json!({"id": *id, "method": "Target.createTarget", "params": {"url": url}})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .context("opening messenger.com tab")?;
+    Ok(())
 }
 
 /// What `run` would go on with: the signed-in page, or an unrecognised page that still
@@ -240,13 +257,26 @@ fn is_messenger(domain: &str) -> bool {
     d == "messenger.com" || d == "www.messenger.com"
 }
 
+fn is_facebook(domain: &str) -> bool {
+    let d = domain.trim_start_matches('.');
+    d == "facebook.com" || d == "www.facebook.com"
+}
+
 fn signed_in(cookies: &[Value]) -> bool {
+    has_session_cookies(cookies, is_messenger)
+}
+
+fn signed_in_facebook(cookies: &[Value]) -> bool {
+    has_session_cookies(cookies, is_facebook)
+}
+
+fn has_session_cookies(cookies: &[Value], domain_ok: fn(&str) -> bool) -> bool {
     let has = |name: &str| {
         cookies.iter().any(|c| {
             c.get("name").and_then(Value::as_str) == Some(name)
                 && c.get("domain")
                     .and_then(Value::as_str)
-                    .is_some_and(is_messenger)
+                    .is_some_and(domain_ok)
                 && c.get("value")
                     .and_then(Value::as_str)
                     .is_some_and(|v| !v.is_empty())

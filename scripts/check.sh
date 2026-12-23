@@ -61,7 +61,7 @@ if command -v zsh >/dev/null 2>&1; then
   # A platform word: messenger works, one still to come says so and exits 64.
   out=$(DM_MESSENGER_SESSION="$tmp/session.json" zsh "$L" path messenger 2>&1)
   [ "$out" = "$tmp/session.json" ] || { echo "launcher path messenger printed: $out"; exit 1; }
-  for args in "login discord" "doctor discord" "--only discord"; do
+  for args in "login discord" "doctor discord" "web discord" "--only discord"; do
     rc=0; err=$(DM_MESSENGER_SESSION="$tmp/session.json" zsh "$L" $args 2>&1 >/dev/null) || rc=$?
     [ "$rc" = 64 ] || { echo "launcher $args exited $rc, not 64"; exit 1; }
     echo "$err" | grep -q 'discord is not available yet' || { echo "launcher $args said: $err"; exit 1; }
@@ -123,6 +123,13 @@ if command -v zsh >/dev/null 2>&1; then
   rm -rf "$h"
 else
   echo "skipped: zsh not found"
+fi
+
+step "web (web)"
+if command -v node >/dev/null 2>&1; then
+  (cd "$ROOT/web" && npm ci && npm run lint && npm test && npm run build)
+else
+  echo "web: skipped (no node)"
 fi
 
 printf '\nall checks passed\n'

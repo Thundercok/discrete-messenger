@@ -1,90 +1,32 @@
-export interface Person {
-  id: string;
-  name: string;
-  isSelf?: boolean;
-}
+import type {
+  BackendCapabilities,
+  BackendListener,
+  BackendSnapshot,
+  Chat,
+  ConnectionState,
+  IncomingMessageListener,
+  Message,
+  Person,
+  Reaction,
+} from './backendTypes';
+import { RealBackend } from './realBackend';
 
-export interface Attachment {
-  id: string;
-  name: string;
-  mimeType: string;
-  sizeBytes: number;
-  contentText: string;
-}
-
-export interface Sticker {
-  id: string;
-  label: string;
-  glyph: string;
-}
-
-export interface SharedLink {
-  url: string;
-  title: string;
-  domain: string;
-}
-
-export interface Reaction {
-  emoji: string;
-  userIds: string[];
-}
-
-export type MessageStatus = 'sending' | 'sent' | 'failed';
-
-export type ConnectionState =
-  | 'connected'
-  | 'reconnecting'
-  | 'disconnected'
-  | 'signed_out';
-
-export interface Message {
-  id: string;
-  chatId: string;
-  senderId: string;
-  timestamp: number;
-  text: string;
-  status: MessageStatus;
-  error?: string;
-  editedAt?: number;
-  unsent?: boolean;
-  replyToId?: string;
-  replyToSnapshot?: {
-    senderId: string;
-    text: string;
-  };
-  reactions: Reaction[];
-  attachment?: Attachment;
-  sticker?: Sticker;
-  sharedLink?: SharedLink;
-  seenBy: string[];
-}
-
-export interface Chat {
-  id: string;
-  kind: 'dm' | 'group';
-  name: string | null;
-  memberIds: string[];
-  unreadCount: number;
-  pinned: boolean;
-  mutedUntil: number | null;
-  e2eeReadOnly?: boolean;
-  e2eeReason?: string;
-  typingUserIds: string[];
-  hasOlderMessages: boolean;
-  lastActivityAt: number;
-}
-
-export interface BackendSnapshot {
-  selfId: string;
-  people: Record<string, Person>;
-  chats: Chat[];
-  messagesByChat: Record<string, Message[]>;
-  hasMoreChats: boolean;
-  connectionState: ConnectionState;
-}
-
-export type BackendListener = (snapshot: BackendSnapshot) => void;
-export type IncomingMessageListener = (message: Message, chat: Chat) => void;
+export type {
+  Attachment,
+  BackendCapabilities,
+  BackendErrorEntry,
+  BackendListener,
+  BackendSnapshot,
+  Chat,
+  ConnectionState,
+  IncomingMessageListener,
+  Message,
+  MessageStatus,
+  Person,
+  Reaction,
+  SharedLink,
+  Sticker,
+} from './backendTypes';
 
 const SIMULATED_INCOMING: Array<{
   chatId: string;
@@ -731,6 +673,15 @@ function createSeedData(): {
 }
 
 class FakeBackend {
+  public readonly capabilities: BackendCapabilities = {
+    attachments: true,
+    stickers: true,
+    rateLimit: true,
+    devTools: true,
+    auth: true,
+  };
+  public readonly hadKeyInUrl = false;
+
   private selfId: string;
   private people: Record<string, Person>;
   private chats: Chat[];
@@ -1378,6 +1329,36 @@ class FakeBackend {
     });
   }
 
+  public openChat(_chatId: string): void {
+    // FakeBackend keeps all chats loaded locally.
+  }
+
+  public hasKey(): boolean {
+    return true;
+  }
+
+  public login(): boolean {
+    this.connectionState = 'reconnecting';
+    this.emit();
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => {
+      this.connectionState = 'connected';
+      this.reconnectTimer = null;
+      this.emit();
+    }, 450);
+    return true;
+  }
+
+  public logout(): boolean {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.connectionState = 'signed_out';
+    this.emit();
+    return true;
+  }
+
   public dispose(): void {
     if (this.typingTimer) {
       clearInterval(this.typingTimer);
@@ -1394,4 +1375,10 @@ class FakeBackend {
   }
 }
 
-export const backend = new FakeBackend();
+const isDemo =
+  typeof location !== 'undefined' &&
+  new URLSearchParams(location.search).has('demo');
+
+export const backend: FakeBackend | RealBackend = isDemo
+  ? new FakeBackend()
+  : new RealBackend();

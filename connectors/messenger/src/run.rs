@@ -106,15 +106,19 @@ pub async fn run(path: &Path) -> i32 {
     };
 
     let code = match session::load(path) {
-        Ok(s) => supervise(s, &mut io).await,
+        // `_lock` is held until the arm ends, that is for the whole run.
+        Ok(s) => match session::lock(path) {
+            Ok(_lock) => supervise(s, &mut io).await,
+            Err(e) => {
+                diag!("{e}");
+                io.emit(signed_out_hello());
+                io.status(WireStatus::Failed, 0, Some(e.to_string()));
+                3
+            }
+        },
         Err(e) => {
             diag!("{e}");
-            io.emit(WireEvent::Hello {
-                platform: "messenger".into(),
-                account: "signed-out".into(),
-                display_name: None,
-                commands: wire::command_list(),
-            });
+            io.emit(signed_out_hello());
             io.status(
                 WireStatus::AuthExpired,
                 0,
@@ -127,6 +131,16 @@ pub async fn run(path: &Path) -> i32 {
     drop(io);
     let _ = writer.await;
     code
+}
+
+/// The greeting when no session is in use: the host expects one before any status.
+fn signed_out_hello() -> WireEvent {
+    WireEvent::Hello {
+        platform: "messenger".into(),
+        account: "signed-out".into(),
+        display_name: None,
+        commands: wire::command_list(),
+    }
 }
 
 async fn read_commands(tx: UnboundedSender<WireCommand>) {

@@ -17,7 +17,7 @@ use crate::{
 mod chats;
 mod commands;
 mod connectors;
-mod events;
+pub(crate) mod events;
 mod input;
 mod send;
 mod system;
@@ -37,7 +37,7 @@ const SLOW_LOAD: std::time::Duration = std::time::Duration::from_secs(20);
 const NO_CHAT_OPEN: &str = "No chat is open yet: open one (^O) and type the command again";
 
 /// The open chat's connector is not among those running (it would not start).
-const NO_CONNECTOR: &str = "This chat's connector is not running";
+pub(crate) const NO_CONNECTOR: &str = "This chat's connector is not running";
 
 /// With a chat named on the command line, how long to wait for every connector's list
 /// before picking from the chats that are there.

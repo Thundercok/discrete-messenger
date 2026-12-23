@@ -16,6 +16,7 @@ interface ContextMenuProps {
   onQuickReact?: (emoji: string) => void;
   items: ContextMenuItem[];
   onClose: () => void;
+  sheetMode?: boolean;
 }
 
 export function ContextMenu({
@@ -26,6 +27,7 @@ export function ContextMenu({
   onQuickReact,
   items,
   onClose,
+  sheetMode = false,
 }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState({ left: x, top: y });
@@ -69,6 +71,65 @@ export function ContextMenu({
       window.removeEventListener('scroll', onDismiss, true);
     };
   }, [onClose]);
+
+  if (sheetMode) {
+    return (
+      <div
+        ref={menuRef}
+        role="menu"
+        style={{
+          left: pos.left,
+          top: pos.top,
+          fontFamily:
+            "'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif",
+        }}
+        className="fixed z-50 min-w-52 max-w-64 border border-[#d2d0ce] bg-white shadow-lg py-1 text-[12px] text-[#242424]"
+      >
+        <div className="px-3 py-1.5 border-b border-[#e1dfdd] text-[11px] text-[#605e5c] truncate">
+          {header}
+        </div>
+
+        {quickReactions && quickReactions.length > 0 && onQuickReact && (
+          <div className="px-2 py-1.5 border-b border-[#e1dfdd] flex items-center justify-between gap-0.5">
+            {quickReactions.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onQuickReact(emoji);
+                  onClose();
+                }}
+                className="px-1.5 py-1 hover:bg-[#f3f2f1] rounded-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#107c41]"
+                title={`React ${emoji}`}
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="py-0.5">
+          {items.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                item.onSelect();
+                onClose();
+              }}
+              className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-4 hover:bg-[#f3f2f1] transition-colors focus-visible:outline-none ${
+                item.danger ? 'text-[#a4262c]' : 'text-[#242424]'
+              }`}
+            >
+              <span className="whitespace-nowrap">{item.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

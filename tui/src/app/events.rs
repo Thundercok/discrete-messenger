@@ -270,7 +270,7 @@ pub(super) fn notification_text(chat: &str) -> String {
     format!("New message in {clean}")
 }
 
-pub(super) fn connection_text(p: Platform, s: &ConnectionStatus) -> String {
+pub(crate) fn connection_text(p: Platform, s: &ConnectionStatus) -> String {
     let l = p.label();
     match s {
         ConnectionStatus::Disconnected => format!("{l}: disconnected"),
@@ -295,7 +295,7 @@ pub(super) fn connection_text(p: Platform, s: &ConnectionStatus) -> String {
     }
 }
 
-pub(super) fn direct_error_text(p: Platform, e: &AppError) -> String {
+pub(crate) fn direct_error_text(p: Platform, e: &AppError) -> String {
     let l = p.label();
     match e {
         AppError::Protocol(why) => format!("{l} connector error: {why}"),

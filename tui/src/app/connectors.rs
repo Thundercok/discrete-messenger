@@ -84,47 +84,9 @@ impl Connectors {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connector::ConnectorHost;
-    use std::path::{Path, PathBuf};
-    use std::process::Stdio;
+    use crate::testkit::{fake, sends, silent, temp};
+    use std::path::PathBuf;
     use std::time::{Duration, Instant};
-
-    const CAPS: &str = r#"{"send_text":true,"send_attachment":false,"react":true,"full_history":true,"open_marks_read":false}"#;
-
-    fn temp(tag: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("dm-conn-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_file(&p);
-        p
-    }
-
-    /// A fake connector for `platform` that lists one chat, id "1", titled "Lan", last
-    /// active at `last_ms`, and writes every command it reads to `log`. With `stop`, it
-    /// says hello and exits.
-    fn fake(platform: Platform, last_ms: i64, log: &Path, stop: bool) -> Direct {
-        let name = platform.name();
-        let body = if stop {
-            "exit 0".to_string()
-        } else {
-            format!(
-                r#"echo '{{"v":1,"event":"status","status":"connected"}}'
-echo '{{"v":1,"event":"conversations","conversations":[{{"id":"1","title":"Lan","is_group":false,"last_activity_ms":{last_ms},"capabilities":{CAPS}}}]}}'
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> '{log}'
-  case "$line" in
-*'"cmd":"load_history"'*) echo '{{"v":1,"event":"history","conversation":"1","reached_start":true,"messages":[]}}' ;;
-*'"cmd":"shutdown"'*) exit 0 ;;
-  esac
-done"#,
-                log = log.display()
-            )
-        };
-        let script = format!(
-            "echo '{{\"v\":1,\"event\":\"hello\",\"platform\":\"{name}\",\"account\":\"a-{name}\"}}'\n{body}\n"
-        );
-        let (tx, rx) = mpsc::channel();
-        let host = ConnectorHost::spawn("sh", &["-c".into(), script], Stdio::null(), tx).unwrap();
-        Direct::with(Some(host), rx)
-    }
 
     fn app_with(list: Vec<(Platform, Direct)>, initial: Option<&str>) -> App {
         let mut app = App::new(
@@ -146,15 +108,6 @@ done"#,
             app.handle_events();
             std::thread::sleep(Duration::from_millis(5));
         }
-    }
-
-    fn sends(log: &Path) -> Vec<String> {
-        std::fs::read_to_string(log)
-            .unwrap_or_default()
-            .lines()
-            .filter(|l| l.contains(r#""cmd":"send""#))
-            .map(String::from)
-            .collect()
     }
 
     fn two(tag: &str) -> (App, PathBuf, PathBuf) {
@@ -255,14 +208,6 @@ done"#,
         assert_eq!(app.current_room.as_deref(), Some("discord:1"));
         drop(app);
         let _ = (std::fs::remove_file(ml), std::fs::remove_file(dl));
-    }
-
-    /// A running connector that never says anything.
-    fn silent() -> Direct {
-        let (tx, rx) = mpsc::channel();
-        let host = ConnectorHost::spawn("sh", &["-c".into(), "sleep 30".into()], Stdio::null(), tx)
-            .unwrap();
-        Direct::with(Some(host), rx)
     }
 
     #[cfg(unix)]

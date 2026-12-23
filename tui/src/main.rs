@@ -5,8 +5,11 @@ mod connector;
 mod direct;
 mod platform;
 mod settings;
+#[cfg(test)]
+pub(crate) mod testkit;
 mod ui;
 mod view;
+mod web;
 
 use crossterm::{
     event::{DisableBracketedPaste, DisableFocusChange},
@@ -44,6 +47,11 @@ fn run() -> io::Result<()> {
     if opts.show_help {
         print!("{}", usage_text());
         return Ok(());
+    }
+    if opts.web {
+        // No terminal UI: the bridge serves the web app until SIGINT or SIGTERM.
+        let (connectors, start_errors) = start_connectors(&opts)?;
+        return web::run(&opts, connectors, start_errors);
     }
 
     // Restore the terminal if anything panics.

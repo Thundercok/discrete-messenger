@@ -2,6 +2,9 @@
 
 use crate::app::{DEFAULT_INLINE_LINES, MAX_INLINE_LINES, MIN_INLINE_LINES};
 use crate::platform::{Platform, PlatformFilter};
+use std::path::PathBuf;
+
+const DEFAULT_WEB_PORT: u16 = 47913;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliOptions {
@@ -11,6 +14,11 @@ pub struct CliOptions {
     pub initial_chat: Option<String>,
     /// `--connector PLATFORM=PATH`, in order; none: Messenger's connector, found as usual.
     pub connectors: Vec<(Platform, String)>,
+    /// `--web`: serve the web app instead of the terminal UI.
+    pub web: bool,
+    /// The built web app; always set when `web` is.
+    pub web_root: Option<PathBuf>,
+    pub port: u16,
     pub show_help: bool,
     pub show_version: bool,
 }
@@ -29,6 +37,9 @@ pub fn usage_text() -> &'static str {
         "  -l, --lines <N>                Inline dock height in lines (6-24, default 10)\n",
         "  -p, --platform <NAME>          Initial platform filter (all|messenger|discord)\n",
         "      --connector <P>=<PATH>     Run PATH as platform P's connector (repeatable)\n",
+        "      --web                      Serve the web app instead of the terminal UI\n",
+        "      --web-root <DIR>           The built web app (with --web)\n",
+        "      --port <N>                 Web port (default 47913)\n",
         "  -h, --help                     Show this help\n",
         "  -V, --version                  Print the version (for bug reports)\n",
         "\n",
@@ -85,6 +96,18 @@ fn parse_connector_arg(raw: &str) -> Result<(Platform, String), String> {
     Ok((platform, path.to_string()))
 }
 
+fn parse_web_root_arg(raw: &str) -> Result<PathBuf, String> {
+    if raw.is_empty() {
+        return Err("--web-root needs a directory".into());
+    }
+    Ok(PathBuf::from(raw))
+}
+
+fn parse_port_arg(raw: &str) -> Result<u16, String> {
+    raw.parse()
+        .map_err(|_| format!("invalid --port value: {raw:?} (expected 0 to 65535)"))
+}
+
 pub fn parse_cli_args<I, S>(args: I) -> Result<CliOptions, String>
 where
     I: IntoIterator<Item = S>,
@@ -95,6 +118,9 @@ where
     let mut platform_filter = PlatformFilter::All;
     let mut show_help = false;
     let mut show_version = false;
+    let mut web = false;
+    let mut web_root = None;
+    let mut port = DEFAULT_WEB_PORT;
     let mut query_parts: Vec<String> = Vec::new();
     let mut connectors: Vec<(Platform, String)> = Vec::new();
     let mut add_connector = |c: (Platform, String)| {
@@ -118,6 +144,25 @@ where
             "--zen" | "-z" | "--inline" => sidebar = false,
             // From when there were two modes: accepted and ignored.
             "--direct" => {}
+            "--web" => web = true,
+            "--web-root" => {
+                let v = iter
+                    .next()
+                    .ok_or_else(|| format!("{arg} requires a directory"))?;
+                web_root = Some(parse_web_root_arg(&v)?);
+            }
+            "--port" => {
+                let v = iter
+                    .next()
+                    .ok_or_else(|| format!("{arg} requires a port number"))?;
+                port = parse_port_arg(&v)?;
+            }
+            _ if arg.starts_with("--web-root=") => {
+                web_root = Some(parse_web_root_arg(&arg["--web-root=".len()..])?);
+            }
+            _ if arg.starts_with("--port=") => {
+                port = parse_port_arg(&arg["--port=".len()..])?;
+            }
             "--lines" | "-l" => {
                 let v = iter
                     .next()
@@ -152,6 +197,10 @@ where
         }
     }
 
+    if web && web_root.is_none() && !show_help && !show_version {
+        return Err("--web needs --web-root DIR".into());
+    }
+
     let initial_chat = (!query_parts.is_empty()).then(|| query_parts.join(" "));
     Ok(CliOptions {
         sidebar,
@@ -159,6 +208,9 @@ where
         platform_filter,
         initial_chat,
         connectors,
+        web,
+        web_root,
+        port,
         show_help,
         show_version,
     })
@@ -240,5 +292,47 @@ mod tests {
             assert!(parse_cli_args(["--connector", bad]).is_err(), "{bad}");
         }
         assert!(parse_cli_args(["--connector"]).is_err());
+    }
+
+    #[test]
+    fn web_options_parse() {
+        let o = parse_cli_args(["--web", "--web-root", "/x", "--port", "5000"]).unwrap();
+        assert!(o.web);
+        assert_eq!(o.web_root, Some(PathBuf::from("/x")));
+        assert_eq!(o.port, 5000);
+        let o = parse_cli_args(["--web", "--web-root=/x", "--port=0"]).unwrap();
+        assert_eq!(o.web_root, Some(PathBuf::from("/x")));
+        assert_eq!(o.port, 0);
+        let o = parse_cli_args(["Lan"]).unwrap();
+        assert!(!o.web);
+        assert_eq!(o.web_root, None);
+        assert_eq!(o.port, 47913);
+        assert_eq!(parse_cli_args(["--port", "0"]).unwrap().port, 0);
+    }
+
+    #[test]
+    fn web_options_are_checked() {
+        assert_eq!(
+            parse_cli_args(["--web"]).unwrap_err(),
+            "--web needs --web-root DIR"
+        );
+        for bad in ["x", "-1", "65536", ""] {
+            assert!(parse_cli_args(["--port", bad]).is_err(), "{bad:?}");
+        }
+        assert!(parse_cli_args(["--port"]).is_err());
+        assert!(parse_cli_args(["--web-root"]).is_err());
+        assert!(parse_cli_args(["--web", "--web-root="]).is_err());
+    }
+
+    #[test]
+    fn usage_lists_the_web_options() {
+        let text = usage_text();
+        for line in [
+            "      --web                      Serve the web app instead of the terminal UI",
+            "      --web-root <DIR>           The built web app (with --web)",
+            "      --port <N>                 Web port (default 47913)",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line}");
+        }
     }
 }

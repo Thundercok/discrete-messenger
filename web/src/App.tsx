@@ -18,6 +18,25 @@ import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
 import { AttachmentModal } from './components/AttachmentModal';
 import { SettingsModal } from './components/SettingsModal';
 import { LockScreen } from './components/LockScreen';
+import { ChatSheet, type EditingTarget } from './sheet/ChatSheet';
+import { CoverSheet } from './sheet/CoverSheet';
+import { sheetTabs, type Row } from './sheet/rows';
+import {
+  DISGUISE_FAVICON,
+  DISGUISE_HEADER,
+  DISGUISE_TITLE,
+  isImeKey,
+  newErrorNotice,
+  sheetStatus,
+  initialView,
+  loadSettings,
+  loadView,
+  matchesCombo,
+  saveSettings,
+  saveView,
+  type Settings,
+  type View,
+} from './disguise/disguise';
 import { vietnameseIncludes } from './utils/vietnameseSearch';
 import { createPrivacyNameResolver } from './utils/privacyNames';
 import {
@@ -85,7 +104,9 @@ type ActiveContextMenu =
     };
 
 const QUICK_REACTIONS = ['👍', '👀', '✅', '🔥', '🙏'];
+const SHEET_QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 const IDLE_LOCK_MS = 2 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
 
 function formatShortTime(ts: number): string {
   const d = new Date(ts);
@@ -137,19 +158,59 @@ export function App() {
   const [openAttachment, setOpenAttachment] = useState<Attachment | null>(null);
   const [contextMenu, setContextMenu] = useState<ActiveContextMenu | null>(null);
 
-  // Step 3 Settings & Privacy states (strictly in memory, no browser storage)
+  const [settings, setSettings] = useState<Settings>(() =>
+    loadSettings(typeof localStorage !== 'undefined' ? localStorage : null),
+  );
+  const [view, setView] = useState<View>(() =>
+    initialView(
+      backend.hadKeyInUrl,
+      loadView(typeof sessionStorage !== 'undefined' ? sessionStorage : null),
+    ),
+  );
+  const [sheetReplyToId, setSheetReplyToId] = useState<string | null>(null);
+  const [sheetEditing, setSheetEditing] = useState<EditingTarget | null>(null);
+  const [stashedDraft, setStashedDraft] = useState<string | null>(null);
+  const [sheetNotice, setSheetNotice] = useState<string | null>(null);
+  const [signInPromptOpen, setSignInPromptOpen] = useState(false);
+  const [sheetConfirm, setSheetConfirm] = useState<{
+    action: 'unsend' | 'delete';
+    chatId: string;
+    messageId: string;
+    rowNum: number;
+  } | null>(null);
+
+  // Step 3 Settings & Privacy states
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(false);
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
   const [notificationPermission, setNotificationPermission] =
     useState<NotificationSupportStatus>(() => getNotificationPermissionStatus());
-  const [readReceiptsEnabled, setReadReceiptsEnabled] = useState(true);
-  const [hideNames, setHideNames] = useState(false);
+  const [readReceiptsEnabled, setReadReceiptsEnabled] = useState(
+    () => settings.readReceipts,
+  );
+  const [hideNames, setHideNames] = useState(() => settings.hideNames);
   const [locked, setLocked] = useState(false);
   const [lockReason, setLockReason] = useState('Locked manually.');
 
+  // Persist settings and view
+  useEffect(() => {
+    saveSettings(
+      typeof localStorage !== 'undefined' ? localStorage : null,
+      settings,
+    );
+  }, [settings]);
+
+  useEffect(() => {
+    saveView(
+      typeof sessionStorage !== 'undefined' ? sessionStorage : null,
+      view,
+    );
+  }, [view]);
+
   // Refs so async/incoming backend listeners always see current lock & settings
   const lockedRef = useRef(locked);
+  const viewRef = useRef(view);
+  const disguiseRef = useRef(settings.disguise);
   const activeChatIdRef = useRef(activeChatId);
   const soundEnabledRef = useRef(soundEnabled);
   const notificationsEnabledRef = useRef(notificationsEnabled);
@@ -158,6 +219,12 @@ export function App() {
   useEffect(() => {
     lockedRef.current = locked;
   }, [locked]);
+  useEffect(() => {
+    viewRef.current = view;
+  }, [view]);
+  useEffect(() => {
+    disguiseRef.current = settings.disguise;
+  }, [settings.disguise]);
   useEffect(() => {
     activeChatIdRef.current = activeChatId;
   }, [activeChatId]);
@@ -182,41 +249,103 @@ export function App() {
     [snapshot.chats, snapshot.people, snapshot.selfId, hideNames],
   );
 
-  const lockApp = useCallback((reason: string) => {
-    setLocked(true);
-    setLockReason(reason);
-    setPickerOpen(false);
-    setOpenAttachment(null);
-    setContextMenu(null);
-    setSettingsOpen(false);
+  const flashSheetNotice = useCallback((text: string) => {
+    setSheetNotice(text);
   }, []);
+
+  useEffect(() => {
+    if (!sheetNotice) return;
+    const t = setTimeout(() => setSheetNotice(null), 3500);
+    return () => clearTimeout(t);
+  }, [sheetNotice]);
+
+  // A refusal or failure is otherwise silent in the sheet: flash it in neutral words
+  const lastErrorRef = useRef(snapshot.lastErrors?.at(-1));
+  useEffect(() => {
+    const errors = snapshot.lastErrors ?? [];
+    const notice = newErrorNotice(lastErrorRef.current, errors);
+    lastErrorRef.current = errors.at(-1);
+    if (notice && !snapshot.replaced) flashSheetNotice(notice);
+  }, [snapshot.lastErrors, snapshot.replaced, flashSheetNotice]);
+
+  const lockApp = useCallback(
+    (reason: string) => {
+      if (disguiseRef.current) {
+        setView('cover');
+      } else {
+        setLocked(true);
+        setLockReason(reason);
+      }
+      setPickerOpen(false);
+      setOpenAttachment(null);
+      setContextMenu(null);
+      setSettingsOpen(false);
+      setSheetConfirm(null);
+      setSignInPromptOpen(false);
+    },
+    [],
+  );
 
   const handleUnlock = useCallback(() => {
     setLocked(false);
+    setView('chat');
     setFocusTrigger((n) => n + 1);
   }, []);
 
-  // Keep browser tab title permanently "Local"
+  // Keep browser tab title & favicon stable in disguise mode
   useEffect(() => {
-    document.title = 'Local';
-  }, []);
+    if (settings.disguise) {
+      document.title = DISGUISE_TITLE;
+      let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+      if (!link) {
+        link = document.createElement('link');
+        link.rel = 'icon';
+        document.head.appendChild(link);
+      }
+      link.href = DISGUISE_FAVICON;
+    } else {
+      document.title = 'Local';
+    }
+  }, [settings.disguise]);
+
+  // Global unlock shortcut when in disguise cover view
+  useEffect(() => {
+    if (!settings.disguise || view !== 'cover') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (matchesCombo(e, settings.combo)) {
+        e.preventDefault();
+        setView('chat');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [settings.disguise, settings.combo, view]);
 
   // Sync dark/light class on <html>
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
-  }, [theme]);
+    document.documentElement.classList.toggle(
+      'dark',
+      !settings.disguise && theme === 'dark',
+    );
+  }, [theme, settings.disguise]);
 
-  // Subscribe to fake backend snapshots
+  // Subscribe to backend snapshots and auto-select first chat when RealBackend loads
   useEffect(() => {
     return backend.subscribe((next) => {
       setSnapshot(next);
+      if (!activeChatIdRef.current && next.chats.length > 0) {
+        const firstId = next.chats[0].id;
+        activeChatIdRef.current = firstId;
+        setActiveChatId(firstId);
+        backend.openChat(firstId);
+      }
     });
   }, []);
 
-  // Handle incoming messages: sound, private notification, and read receipt — all suppressed while locked
+  // Handle incoming messages: sound, private notification, and read receipt — suppressed while locked/cover or in disguise
   useEffect(() => {
     return backend.subscribeIncoming((msg, chat) => {
-      if (lockedRef.current) {
+      if (lockedRef.current || (disguiseRef.current && viewRef.current === 'cover')) {
         return;
       }
 
@@ -224,7 +353,7 @@ export function App() {
         backend.markChatRead(msg.chatId, readReceiptsEnabledRef.current);
       }
 
-      if (!backend.isChatMuted(chat)) {
+      if (!disguiseRef.current && !backend.isChatMuted(chat)) {
         if (soundEnabledRef.current) {
           playQuietNotificationSound();
         }
@@ -235,12 +364,13 @@ export function App() {
     });
   }, []);
 
-  // Mark active chat read when unlocked (respecting readReceiptsEnabled)
+  // Mark active chat read when unlocked and on chat view (respecting readReceiptsEnabled)
   useEffect(() => {
-    if (!locked && activeChatId) {
+    const hidden = settings.disguise ? view === 'cover' : locked;
+    if (!hidden && activeChatId) {
       backend.markChatRead(activeChatId, readReceiptsEnabled);
     }
-  }, [locked, activeChatId, readReceiptsEnabled]);
+  }, [settings.disguise, view, locked, activeChatId, readReceiptsEnabled]);
 
   // Lock immediately when the browser tab becomes hidden
   useEffect(() => {
@@ -293,6 +423,7 @@ export function App() {
     if (locked) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeKey(e)) return;
       if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'o') {
         e.preventDefault();
         setContextMenu(null);
@@ -306,7 +437,9 @@ export function App() {
         !pickerOpen &&
         !openAttachment &&
         !contextMenu &&
-        !settingsOpen
+        !settingsOpen &&
+        !sheetConfirm &&
+        !signInPromptOpen
       ) {
         e.preventDefault();
         lockApp('Locked with Esc.');
@@ -314,7 +447,16 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [locked, pickerOpen, openAttachment, contextMenu, settingsOpen, lockApp]);
+  }, [
+    locked,
+    pickerOpen,
+    openAttachment,
+    contextMenu,
+    settingsOpen,
+    sheetConfirm,
+    signInPromptOpen,
+    lockApp,
+  ]);
 
   // Clear highlight smoothly after 2.5 seconds
   useEffect(() => {
@@ -323,9 +465,103 @@ export function App() {
     return () => clearTimeout(t);
   }, [highlightedMessageId]);
 
-  // When locked, unmount ALL chat content completely from DOM (drafts stay in memory)
-  if (locked) {
+  // When locked (non-disguise), unmount ALL chat content completely from DOM (drafts stay in memory)
+  if (!settings.disguise && locked) {
     return <LockScreen reason={lockReason} onUnlock={handleUnlock} />;
+  }
+
+  const sheetStatusText = sheetStatus(snapshot);
+
+  const handleSignIn = () => {
+    setSignInPromptOpen(false);
+    setSettingsOpen(false);
+    const sent = backend.login();
+    if (sent) {
+      flashSheetNotice('Waiting for sign-in window…');
+    } else {
+      flashSheetNotice('Open the link printed by the launcher');
+    }
+  };
+
+  const handleSignOut = () => {
+    setSettingsOpen(false);
+    setActiveChatId('');
+    setSheetEditing(null);
+    setSheetReplyToId(null);
+    backend.logout();
+    flashSheetNotice('Signed out');
+  };
+
+  const handleSheetStatusClick = () => {
+    if (snapshot.replaced) return;
+    if (snapshot.connectionState === 'signed_out') {
+      if (backend.hasKey()) {
+        setSignInPromptOpen(true);
+      } else {
+        setSettingsOpen(true);
+      }
+      return;
+    }
+    if (
+      snapshot.connectionState === 'disconnected' ||
+      snapshot.statusCode === 'offline' ||
+      snapshot.statusCode === 'session_in_use'
+    ) {
+      void backend.reconnect();
+      flashSheetNotice('Reconnecting…');
+    }
+  };
+
+  if (settings.disguise && view === 'cover') {
+    return (
+      <>
+        <CoverSheet
+          title={DISGUISE_HEADER}
+          status={sheetStatusText}
+          onStatusClick={handleSheetStatusClick}
+          onSettingsClick={() => setSettingsOpen(true)}
+        />
+        <SettingsModal
+          open={settingsOpen}
+          soundEnabled={soundEnabled}
+          notificationsEnabled={notificationsEnabled}
+          notificationPermission={notificationPermission}
+          readReceiptsEnabled={readReceiptsEnabled}
+          hideNames={hideNames}
+          connectionState={snapshot.connectionState}
+          showDevTools={backend.capabilities.devTools}
+          canAuth={backend.capabilities.auth}
+          hasKey={backend.hasKey()}
+          disguiseEnabled={settings.disguise}
+          unlockCombo={settings.combo}
+          lastErrors={snapshot.lastErrors}
+          onSignIn={handleSignIn}
+          onSignOut={handleSignOut}
+          onToggleDisguise={() =>
+            setSettings((prev) => ({ ...prev, disguise: !prev.disguise }))
+          }
+          onUnlockComboChange={(combo) =>
+            setSettings((prev) => ({ ...prev, combo }))
+          }
+          onToggleSound={() => setSoundEnabled((prev) => !prev)}
+          onToggleNotifications={() => void handleToggleNotifications()}
+          onToggleReadReceipts={() => {
+            setReadReceiptsEnabled((prev) => {
+              setSettings((s) => ({ ...s, readReceipts: !prev }));
+              return !prev;
+            });
+          }}
+          onToggleHideNames={() => {
+            setHideNames((prev) => {
+              setSettings((s) => ({ ...s, hideNames: !prev }));
+              return !prev;
+            });
+          }}
+          onSetConnectionState={(s) => backend.setConnectionState(s)}
+          onClose={() => setSettingsOpen(false)}
+        />
+      </>
+    );
   }
 
   const activeChat =
@@ -343,6 +579,7 @@ export function App() {
 
   const handleSelectChat = (chatId: string) => {
     setActiveChatId(chatId);
+    backend.openChat(chatId);
     backend.markChatRead(chatId, readReceiptsEnabled);
     setComposerMode(null);
     setFindResults(null);
@@ -570,14 +807,21 @@ export function App() {
         if (activeChat.pinned) flags.push('pinned');
         if (muted) flags.push('muted');
         if (activeChat.e2eeReadOnly) flags.push('e2ee-read-only');
-        showBlock([
+        const lines = [
           `Connection    : ${snapshot.connectionState}`,
           `Chat          : ${getChatLabel(activeChat)}${flags.length ? ` (${flags.join(', ')})` : ''}`,
           `Messages      : ${messages.length} loaded${activeChat.hasOlderMessages ? ' (older available)' : ' (all loaded)'}`,
           `Chats         : ${snapshot.chats.length} loaded${snapshot.hasMoreChats ? ' (more available)' : ' (all loaded)'}`,
-          `Rate limit    : ${rate.last5s}/${rate.limit5s} in 5s · ${rate.last60s}/${rate.limit60s} in 60s`,
+        ];
+        if (backend.capabilities.rateLimit) {
+          lines.push(
+            `Rate limit    : ${rate.last5s}/${rate.limit5s} in 5s · ${rate.last60s}/${rate.limit60s} in 60s`,
+          );
+        }
+        lines.push(
           `Read receipts : ${readReceiptsEnabled ? 'on' : 'off'} · Hide names: ${hideNames ? 'on' : 'off'}`,
-        ]);
+        );
+        showBlock(lines);
         return true;
       }
 
@@ -1031,8 +1275,36 @@ export function App() {
           onSelect: () => {
             backend.unmuteChat(chat.id);
             showInfo(`Unmuted ${chatLabel}.`);
+            flashSheetNotice(`Unmuted ${chatLabel}`);
           },
         });
+      } else if (settings.disguise) {
+        items.push(
+          {
+            id: 'mute-1h',
+            label: 'Mute 1h',
+            onSelect: () => {
+              backend.muteChat(chat.id, HOUR_MS);
+              flashSheetNotice(`Muted ${chatLabel} (1h)`);
+            },
+          },
+          {
+            id: 'mute-8h',
+            label: 'Mute 8h',
+            onSelect: () => {
+              backend.muteChat(chat.id, 8 * HOUR_MS);
+              flashSheetNotice(`Muted ${chatLabel} (8h)`);
+            },
+          },
+          {
+            id: 'mute-indef',
+            label: 'Mute until turned on',
+            onSelect: () => {
+              backend.muteChat(chat.id, null);
+              flashSheetNotice(`Muted ${chatLabel}`);
+            },
+          },
+        );
       } else {
         items.push(
           {
@@ -1072,6 +1344,19 @@ export function App() {
             },
           },
         );
+      }
+
+      if (settings.disguise) {
+        items.push({
+          id: 'toggle-hide-names',
+          label: hideNames ? 'Show names' : 'Hide names',
+          onSelect: () => {
+            setHideNames((prev) => {
+              setSettings((s) => ({ ...s, hideNames: !prev }));
+              return !prev;
+            });
+          },
+        });
       }
 
       if (chat.hasOlderMessages) {
@@ -1125,14 +1410,18 @@ export function App() {
         label: 'Reply',
         hint: '/reply',
         onSelect: () => {
-          setComposerMode({
-            kind: 'reply',
-            messageId: msg.id,
-            indexFromNewest: n,
-            senderId: msg.senderId,
-            preview: previewText(msg, 64),
-          });
-          setFocusTrigger((v) => v + 1);
+          if (settings.disguise) {
+            setSheetReplyToId(msg.id);
+          } else {
+            setComposerMode({
+              kind: 'reply',
+              messageId: msg.id,
+              indexFromNewest: n,
+              senderId: msg.senderId,
+              preview: previewText(msg, 64),
+            });
+            setFocusTrigger((v) => v + 1);
+          }
         },
       });
     }
@@ -1155,13 +1444,21 @@ export function App() {
         label: 'Edit',
         hint: '/edit',
         onSelect: () => {
-          setComposerMode({
-            kind: 'edit',
-            messageId: msg.id,
-            indexFromNewest: n,
-          });
-          setDraftsByChat((prev) => ({ ...prev, [chat.id]: msg.text }));
-          setFocusTrigger((v) => v + 1);
+          if (settings.disguise) {
+            const rowNum = activeMessages.length - n + 2;
+            setSheetReplyToId(null);
+            setStashedDraft(draftsByChat[chat.id] ?? '');
+            setSheetEditing({ messageId: msg.id, rowNum });
+            setDraftsByChat((prev) => ({ ...prev, [chat.id]: msg.text }));
+          } else {
+            setComposerMode({
+              kind: 'edit',
+              messageId: msg.id,
+              indexFromNewest: n,
+            });
+            setDraftsByChat((prev) => ({ ...prev, [chat.id]: msg.text }));
+            setFocusTrigger((v) => v + 1);
+          }
         },
       });
     }
@@ -1229,24 +1526,56 @@ export function App() {
         label: unsendPending ? 'Confirm unsend' : 'Unsend',
         hint: `/unsend${n > 1 ? ` ${n}` : ''}`,
         danger: true,
-        onSelect: () => requestConfirmedAction('unsend', chat, msg, n),
+        onSelect: () => {
+          if (settings.disguise) {
+            setSheetConfirm({
+              action: 'unsend',
+              chatId: chat.id,
+              messageId: msg.id,
+              rowNum: activeMessages.length - n + 2,
+            });
+          } else {
+            requestConfirmedAction('unsend', chat, msg, n);
+          }
+        },
       });
     }
 
     items.push({
       id: 'delete',
-      label: deletePending ? 'Confirm delete' : 'Delete locally',
+      label: settings.disguise
+        ? 'Delete for me'
+        : deletePending
+          ? 'Confirm delete'
+          : 'Delete locally',
       hint: `/delete ${n}`,
       danger: true,
-      onSelect: () => requestConfirmedAction('delete', chat, msg, n),
+      onSelect: () => {
+        if (settings.disguise) {
+          setSheetConfirm({
+            action: 'delete',
+            chatId: chat.id,
+            messageId: msg.id,
+            rowNum: activeMessages.length - n + 2,
+          });
+        } else {
+          requestConfirmedAction('delete', chat, msg, n);
+        }
+      },
     });
 
     return {
       x: contextMenu.x,
       y: contextMenu.y,
-      header: `#${n} · ${formatShortTime(msg.timestamp)} · ${senderName}`,
+      header: settings.disguise
+        ? `R${activeMessages.length - n + 2} · ${formatShortTime(msg.timestamp)} · ${senderName}`
+        : `#${n} · ${formatShortTime(msg.timestamp)} · ${senderName}`,
       quickReactions:
-        !msg.unsent && !chat.e2eeReadOnly ? QUICK_REACTIONS : undefined,
+        !msg.unsent && !chat.e2eeReadOnly
+          ? settings.disguise
+            ? SHEET_QUICK_REACTIONS
+            : QUICK_REACTIONS
+          : undefined,
       onQuickReact: (emoji: string) => {
         try {
           backend.addReaction(chat.id, msg.id, emoji);
@@ -1265,6 +1594,283 @@ export function App() {
       : null;
 
   const menuProps = buildContextMenuProps();
+
+  if (settings.disguise) {
+    const unreadMap: Record<string, number> = {};
+    for (const c of snapshot.chats) unreadMap[c.id] = c.unreadCount;
+    const pinnedIds = snapshot.chats.filter((c) => c.pinned).map((c) => c.id);
+    const tabItems = sheetTabs(
+      snapshot.chats,
+      pinnedIds,
+      unreadMap,
+      hideNames,
+      getChatLabel,
+    );
+
+    const handleRowContextMenu = (
+      row: Row,
+      msg: Message,
+      e: React.MouseEvent,
+    ) => {
+      const idxFromNewest = activeMessages.length - (row.n - 2);
+      setContextMenu({
+        kind: 'message',
+        chatId: activeChat?.id ?? '',
+        message: msg,
+        indexFromNewest: idxFromNewest,
+        x: e.clientX,
+        y: e.clientY,
+      });
+    };
+
+    const handleCancelSheetEdit = () => {
+      if (activeChat && stashedDraft !== null) {
+        setDraftsByChat((prev) => ({ ...prev, [activeChat.id]: stashedDraft }));
+      }
+      setStashedDraft(null);
+      setSheetEditing(null);
+    };
+
+    const handleCommitSheetEdit = (messageId: string, newText: string) => {
+      if (!activeChat) return;
+      try {
+        backend.editMessage(activeChat.id, messageId, newText);
+        if (stashedDraft !== null) {
+          setDraftsByChat((prev) => ({ ...prev, [activeChat.id]: stashedDraft }));
+        } else {
+          setDraftsByChat((prev) => ({ ...prev, [activeChat.id]: '' }));
+        }
+        setStashedDraft(null);
+        setSheetEditing(null);
+      } catch {
+        flashSheetNotice("Couldn't save changes");
+      }
+    };
+
+    const effectiveNotice =
+      sheetNotice ??
+      (snapshot.connectionState === 'signed_out' &&
+      backend.hasKey() &&
+      snapshot.chats.length === 0
+        ? 'Click "Sign-in needed" to open the sign-in window'
+        : null);
+
+    return (
+      <>
+        <ChatSheet
+          title={DISGUISE_HEADER}
+          activeChat={activeChat}
+          messages={activeMessages}
+          selfId={snapshot.selfId}
+          getPersonLabel={getPersonLabel}
+          draft={activeChat ? draftsByChat[activeChat.id] ?? '' : ''}
+          onDraftChange={handleDraftChange}
+          onSend={(text, replyToId) => {
+            if (!activeChat) return;
+            void backend.sendMessage(activeChat.id, text, replyToId).catch(() => {
+              flashSheetNotice("Couldn't save changes");
+            });
+          }}
+          onRetry={(messageId) => {
+            if (!activeChat) return;
+            void backend.retryMessage(activeChat.id, messageId).catch(() => {
+              flashSheetNotice("Couldn't save changes");
+            });
+          }}
+          editingTarget={sheetEditing}
+          onCommitEdit={handleCommitSheetEdit}
+          onCancelEdit={handleCancelSheetEdit}
+          tabs={tabItems}
+          hasMoreTabs={snapshot.hasMoreChats}
+          onTab={(chatId) => {
+            setSheetEditing(null);
+            setStashedDraft(null);
+            setSheetReplyToId(null);
+            handleSelectChat(chatId);
+          }}
+          onTabContextMenu={(tab, e) => {
+            const chat = snapshot.chats.find((c) => c.id === tab.id);
+            if (chat) {
+              setContextMenu({ kind: 'chat', chat, x: e.clientX, y: e.clientY });
+            }
+          }}
+          onMoreTabs={() => setPickerOpen(true)}
+          onRowContextMenu={handleRowContextMenu}
+          onLoadOlder={() => {
+            if (activeChat) void handleLoadOlderForChat(activeChat.id, false);
+          }}
+          loadingOlder={loadingOlder}
+          status={sheetStatusText}
+          statusNotice={effectiveNotice}
+          onStatusClick={handleSheetStatusClick}
+          onSettingsClick={() => setSettingsOpen(true)}
+          replyToId={sheetReplyToId}
+          onCancelReply={() => setSheetReplyToId(null)}
+        />
+
+        <ChatPickerModal
+          open={pickerOpen}
+          chats={snapshot.chats}
+          activeChatId={activeChat?.id ?? ''}
+          getChatLabel={getChatLabel}
+          sheetMode
+          hasMoreChats={snapshot.hasMoreChats}
+          loadingMoreChats={loadingMoreChats}
+          onLoadMoreChats={() => void handleLoadMoreChats(false)}
+          onSelect={(chatId) => {
+            setSheetEditing(null);
+            setStashedDraft(null);
+            setSheetReplyToId(null);
+            handleSelectChat(chatId);
+          }}
+          onClose={() => setPickerOpen(false)}
+        />
+
+        <SettingsModal
+          open={settingsOpen}
+          soundEnabled={soundEnabled}
+          notificationsEnabled={notificationsEnabled}
+          notificationPermission={notificationPermission}
+          readReceiptsEnabled={readReceiptsEnabled}
+          hideNames={hideNames}
+          connectionState={snapshot.connectionState}
+          showDevTools={backend.capabilities.devTools}
+          canAuth={backend.capabilities.auth}
+          hasKey={backend.hasKey()}
+          disguiseEnabled={settings.disguise}
+          unlockCombo={settings.combo}
+          lastErrors={snapshot.lastErrors}
+          onSignIn={handleSignIn}
+          onSignOut={handleSignOut}
+          onToggleDisguise={() =>
+            setSettings((prev) => ({ ...prev, disguise: !prev.disguise }))
+          }
+          onUnlockComboChange={(combo) =>
+            setSettings((prev) => ({ ...prev, combo }))
+          }
+          onToggleSound={() => setSoundEnabled((prev) => !prev)}
+          onToggleNotifications={() => void handleToggleNotifications()}
+          onToggleReadReceipts={() => {
+            setReadReceiptsEnabled((prev) => {
+              setSettings((s) => ({ ...s, readReceipts: !prev }));
+              return !prev;
+            });
+          }}
+          onToggleHideNames={() => {
+            setHideNames((prev) => {
+              setSettings((s) => ({ ...s, hideNames: !prev }));
+              return !prev;
+            });
+          }}
+          onSetConnectionState={handleSetConnectionState}
+          onClose={() => setSettingsOpen(false)}
+        />
+
+        {menuProps && (
+          <ContextMenu
+            x={menuProps.x}
+            y={menuProps.y}
+            header={menuProps.header}
+            quickReactions={menuProps.quickReactions}
+            onQuickReact={menuProps.onQuickReact}
+            items={menuProps.items}
+            sheetMode
+            onClose={() => setContextMenu(null)}
+          />
+        )}
+
+        {sheetConfirm && (
+          <div
+            className="sheet-dialog-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm action"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setSheetConfirm(null);
+            }}
+          >
+            <div className="sheet-dialog">
+              <div className="sheet-dialog-title">
+                {sheetConfirm.action === 'unsend'
+                  ? `Remove row R${sheetConfirm.rowNum} for everyone?`
+                  : `Remove row R${sheetConfirm.rowNum} from this view?`}
+              </div>
+              <div className="sheet-dialog-body">
+                {sheetConfirm.action === 'unsend'
+                  ? 'This entry will be cleared for all participants.'
+                  : 'This entry will be hidden from your sheet only.'}
+              </div>
+              <div className="sheet-dialog-actions">
+                <button
+                  type="button"
+                  className="sheet-btn"
+                  onClick={() => setSheetConfirm(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="sheet-btn danger"
+                  onClick={() => {
+                    const target = sheetConfirm;
+                    setSheetConfirm(null);
+                    try {
+                      if (target.action === 'unsend') {
+                        backend.unsendMessage(target.chatId, target.messageId);
+                      } else {
+                        backend.deleteMessage(target.chatId, target.messageId);
+                      }
+                      flashSheetNotice(`Removed R${target.rowNum}`);
+                    } catch {
+                      flashSheetNotice("Couldn't save changes");
+                    }
+                  }}
+                >
+                  Remove
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {signInPromptOpen && (
+          <div
+            className="sheet-dialog-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Sign in"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setSignInPromptOpen(false);
+            }}
+          >
+            <div className="sheet-dialog">
+              <div className="sheet-dialog-title">Sign in required</div>
+              <div className="sheet-dialog-body">
+                Open the sign-in window in your browser to sync this workbook.
+                Once finished, sheets load automatically.
+              </div>
+              <div className="sheet-dialog-actions">
+                <button
+                  type="button"
+                  className="sheet-btn"
+                  onClick={() => setSignInPromptOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="sheet-btn primary"
+                  onClick={handleSignIn}
+                >
+                  Sign in
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
 
   return (
     <div className="h-screen w-screen overflow-hidden flex bg-zinc-50 text-zinc-900 dark:bg-[#111214] dark:text-zinc-100 text-[13px] leading-[1.5]">
@@ -1345,13 +1951,24 @@ export function App() {
                   </button>
                 )}
                 {snapshot.connectionState === 'signed_out' && (
-                  <button
-                    type="button"
-                    onClick={() => setSettingsOpen(true)}
-                    className="shrink-0 underline underline-offset-4 whitespace-nowrap focus-visible:outline-none"
-                  >
-                    Settings
-                  </button>
+                  <div className="shrink-0 flex items-center gap-3">
+                    {backend.capabilities.auth && backend.hasKey() && (
+                      <button
+                        type="button"
+                        onClick={handleSignIn}
+                        className="underline underline-offset-4 whitespace-nowrap focus-visible:outline-none font-semibold"
+                      >
+                        Sign in
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSettingsOpen(true)}
+                      className="underline underline-offset-4 whitespace-nowrap focus-visible:outline-none"
+                    >
+                      Settings
+                    </button>
+                  </div>
                 )}
               </div>
             )}
@@ -1462,8 +2079,25 @@ export function App() {
             />
           </>
         ) : (
-          <div className="flex-1 flex items-center justify-center text-xs text-zinc-500">
-            No chats available.
+          <div className="flex-1 flex flex-col items-center justify-center gap-3 text-xs text-zinc-500">
+            <div>
+              {snapshot.connectionState === 'signed_out'
+                ? 'Signed out — sign in to load your chats.'
+                : snapshot.connectionState === 'reconnecting'
+                  ? 'Connecting…'
+                  : 'No chats available.'}
+            </div>
+            {snapshot.connectionState === 'signed_out' &&
+              backend.capabilities.auth &&
+              backend.hasKey() && (
+                <button
+                  type="button"
+                  onClick={handleSignIn}
+                  className="px-3 py-1.5 border border-sky-600 text-sky-700 dark:border-sky-400 dark:text-sky-300 hover:bg-sky-500/10"
+                >
+                  Sign in (opens Chrome)
+                </button>
+              )}
           </div>
         )}
       </main>
@@ -1497,10 +2131,34 @@ export function App() {
         readReceiptsEnabled={readReceiptsEnabled}
         hideNames={hideNames}
         connectionState={snapshot.connectionState}
+        showDevTools={backend.capabilities.devTools}
+        canAuth={backend.capabilities.auth}
+        hasKey={backend.hasKey()}
+        disguiseEnabled={settings.disguise}
+        unlockCombo={settings.combo}
+        lastErrors={snapshot.lastErrors}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        onToggleDisguise={() =>
+          setSettings((prev) => ({ ...prev, disguise: !prev.disguise }))
+        }
+        onUnlockComboChange={(combo) =>
+          setSettings((prev) => ({ ...prev, combo }))
+        }
         onToggleSound={() => setSoundEnabled((prev) => !prev)}
         onToggleNotifications={() => void handleToggleNotifications()}
-        onToggleReadReceipts={() => setReadReceiptsEnabled((prev) => !prev)}
-        onToggleHideNames={() => setHideNames((prev) => !prev)}
+        onToggleReadReceipts={() => {
+          setReadReceiptsEnabled((prev) => {
+            setSettings((s) => ({ ...s, readReceipts: !prev }));
+            return !prev;
+          });
+        }}
+        onToggleHideNames={() => {
+          setHideNames((prev) => {
+            setSettings((s) => ({ ...s, hideNames: !prev }));
+            return !prev;
+          });
+        }}
         onSetConnectionState={handleSetConnectionState}
         onClose={() => {
           setSettingsOpen(false);

@@ -41,6 +41,15 @@ picture and a voice message; a phone with Messenger open on the same account.
 | 30 | Send a message and quit (^D) right away | Waits up to 3 s; quits cleanly; names any message not confirmed | |
 | 31 | Send 6 messages within 5 s | The 6th fails with "sending too fast: wait a few seconds, then /retry"; `/retry` later sends it | |
 | 32 | Open an end-to-end encrypted 1:1 chat | 🔒 in its name; input says it is read-only here (reply in the Messenger app) | |
+| 33 | Run `./discrete-messenger web` | Opens the browser directly on the chat sheet (`Budget 2027 v3`) | |
+| 34 | Send a message from the formula bar (Enter) | Row status shows `sending`, then `sent`; it appears on the phone | |
+| 35 | Press Esc (with no menu open), then Ctrl+Shift+Space | Esc shows the budget cover sheet; Ctrl+Shift+Space returns to the chat sheet | |
+| 36 | Switch browser tabs and come back | Budget cover sheet is showing on return | |
+| 37 | Reload the page | Reconnects automatically without needing the link again | |
+| 38 | Open the printed URL in a second tab | Second tab takes over; first tab shows offline/replaced and stops reconnecting | |
+| 39 | Start the TUI while the web app is running | TUI reports the session is in use; the web app keeps working | |
+| 40 | Have someone send a message in disguise mode | No sound and no desktop notification arrives | |
+| 41 | Watch the browser tab title during unread arrivals | Title stays `Budget 2027 v3.xlsx` with no unread count | |
 
 When a line fails, `./discrete-messenger doctor` and `/status` inside the app say what the
 connector saw. Each ❌ gets reproduced offline in a test, then fixed.

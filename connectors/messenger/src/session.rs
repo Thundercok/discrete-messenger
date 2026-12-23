@@ -5,7 +5,7 @@
 //! over the same account; a file that others can read is refused; nothing here prints a
 //! cookie value.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -29,6 +29,10 @@ pub enum SessionError {
         same_account: bool,
     },
     Write(String),
+    /// Another connector process holds the lock on this session.
+    InUse,
+    /// The lock file could not be created or locked.
+    Lock(String),
 }
 
 impl std::fmt::Display for SessionError {
@@ -62,6 +66,11 @@ impl std::fmt::Display for SessionError {
                 path.display()
             ),
             Self::Write(e) => write!(f, "saving the session failed: {e}"),
+            Self::InUse => write!(
+                f,
+                "another discrete-messenger is using this Messenger session"
+            ),
+            Self::Lock(e) => write!(f, "locking the session failed: {e}"),
         }
     }
 }
@@ -118,6 +127,27 @@ pub fn load(path: &Path) -> Result<Session, SessionError> {
         jar,
         account,
     })
+}
+
+/// Takes the session for this process, so two connectors never use it at once. The lock is
+/// on `<path>.lock` (not on the session file, which saving replaces) and lasts as long as
+/// the returned file stays open.
+pub fn lock(path: &Path) -> Result<File, SessionError> {
+    let w = |e: std::io::Error| SessionError::Lock(e.kind().to_string());
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(name)
+        .map_err(w)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(SessionError::InUse),
+        Err(TryLockError::Error(e)) => Err(w(e)),
+    }
 }
 
 /// Saves a fresh login. An existing file is replaced only with `replace`.
@@ -293,6 +323,27 @@ mod tests {
         s.jar = jar("100", "again");
         assert!(save_rotation(&s).is_err());
         assert_eq!(load(&path).unwrap().account, "200");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn second_lock_on_the_same_session_is_refused() {
+        let dir = tempdir("lock");
+        let path = dir.join("session.json");
+        let first = lock(&path).unwrap();
+        let err = lock(&path).err().unwrap();
+        assert!(matches!(err, SessionError::InUse));
+        assert_eq!(
+            err.to_string(),
+            "another discrete-messenger is using this Messenger session"
+        );
+        let mode = fs::metadata(dir.join("session.json.lock"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        drop(first);
+        lock(&path).unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 

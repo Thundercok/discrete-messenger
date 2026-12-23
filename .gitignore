@@ -22,3 +22,10 @@ connectors/*/target/
 
 # Research data kept out of git (state-centric-reasoning)
 archive/state-centric-reasoning/data/
+
+# Web app
+web/node_modules/
+web/dist/
+
+# Packaged desktop app
+dist/

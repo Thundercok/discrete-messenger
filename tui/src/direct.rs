@@ -272,9 +272,50 @@ impl Direct {
         self
     }
 
+    /// The account the connector said hello as.
+    pub fn account(&self) -> Option<&AccountId> {
+        self.account.as_ref()
+    }
+
     /// The connector has sent its chat list at least once.
     pub fn listed(&self) -> bool {
         self.first_list_seen
+    }
+
+    /// The executable path used to start this connector, if known.
+    pub fn program(&self) -> Option<&str> {
+        self.spawn.as_ref().map(|(p, _, _)| p.as_str())
+    }
+
+    /// Stops the connector process (releasing any session lock) and cancels auto-restart.
+    pub fn stop(&mut self) {
+        if self.host.take().is_some() {
+            // What it had still to say, its exit included, must not restart it.
+            if let Some((_, _, tx)) = &mut self.spawn {
+                let (new_tx, rx) = mpsc::channel();
+                *tx = new_tx;
+                self.rx = rx;
+                self.was_down = true;
+                self.store
+                    .connector_lost("the connector was stopped before the message was confirmed");
+            }
+        }
+        self.restart_at = None;
+    }
+
+    /// Stops the connector and clears all cached conversations, messages and account state.
+    pub fn reset_for_logout(&mut self) {
+        self.stop();
+        self.store = Store::new(HISTORY_CACHE, HISTORY_PAGE);
+        self.account = None;
+        self.first_list_seen = false;
+        self.switching = None;
+        self.live_unshown.clear();
+        self.restarts = 0;
+        self.last_status = None;
+        self.was_down = false;
+        self.read_marks.clear();
+        self.connector_commands.clear();
     }
 
     /// Marks the shown chat read on the server up to its newest message, once per newer
@@ -588,11 +629,35 @@ impl Direct {
 
     /// `/retry`: sends the newest failed message in `id` again.
     pub fn retry(&mut self, id: &ConversationId) -> Result<(), String> {
-        match self.store.take_last_failed(id) {
-            Some((MessageContent::Text(t), reply_to)) => self.send_text_reply(id, t, reply_to),
-            Some(_) => Err("only text can be sent again".into()),
-            None => Err("no failed message in this chat".into()),
+        let taken = self.store.take_last_failed(id);
+        self.resend(id, taken, "no failed message in this chat")
+    }
+
+    /// Sends the failed message `msg` in `id` again.
+    pub fn retry_message(&mut self, id: &ConversationId, msg: &MessageId) -> Result<(), String> {
+        let taken = self.store.take_failed(id, msg);
+        self.resend(id, taken, "that message is not a failed one in this chat")
+    }
+
+    fn resend(
+        &mut self,
+        id: &ConversationId,
+        taken: Option<Message>,
+        none: &str,
+    ) -> Result<(), String> {
+        let Some(old) = taken else {
+            return Err(none.into());
+        };
+        let left = self.store.messages(id).len();
+        let sent = match &old.content {
+            MessageContent::Text(t) => self.send_text_reply(id, t.clone(), old.reply_to.clone()),
+            _ => Err("only text can be sent again".into()),
+        };
+        // Refused before a new copy was made: the old one stays in the chat.
+        if sent.is_err() && self.store.messages(id).len() == left {
+            self.store.restore(id, old);
         }
+        sent
     }
 
     /// Asks for conversations older than the ones listed.
@@ -642,12 +707,39 @@ impl Direct {
     ) -> Result<String, String> {
         let m = self.target(id, which)?;
         let (message, preview) = (m.id.clone(), preview(m));
+        self.react_to(id, &message, emoji)?;
+        Ok(preview)
+    }
+
+    /// `react`, on the message `msg`.
+    pub fn react_to(
+        &mut self,
+        id: &ConversationId,
+        msg: &MessageId,
+        emoji: &str,
+    ) -> Result<(), String> {
+        if self.loaded(id, msg)?.id.0.starts_with("local:") {
+            return Err("that message was not sent".into());
+        }
         self.act(Command::React {
             conversation: id.clone(),
-            message,
+            message: msg.clone(),
             emoji: emoji.trim().to_owned(),
-        })?;
-        Ok(preview)
+        })
+    }
+
+    /// The loaded message `msg`, unless it is still on its way out.
+    fn loaded(&self, id: &ConversationId, msg: &MessageId) -> Result<&Message, String> {
+        let m = self
+            .store
+            .messages(id)
+            .iter()
+            .find(|m| &m.id == msg)
+            .ok_or("that message is not loaded in this chat")?;
+        if matches!(m.delivery, Delivery::Pending(_)) {
+            return Err("that message is still sending".into());
+        }
+        Ok(m)
     }
 
     pub fn edit_last(&mut self, id: &ConversationId, text: &str) -> Result<String, String> {
@@ -657,12 +749,28 @@ impl Direct {
         }
         let m = self.target(id, Target::MyNewest)?;
         let (message, preview) = (m.id.clone(), preview(m));
+        self.edit(id, &message, text)?;
+        Ok(preview)
+    }
+
+    /// Changes the text of `msg`, one of our confirmed messages.
+    pub fn edit(&mut self, id: &ConversationId, msg: &MessageId, text: &str) -> Result<(), String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("nothing to change it to".into());
+        }
+        let m = self.loaded(id, msg)?;
+        if !m.from_me
+            || m.id.0.starts_with("local:")
+            || matches!(m.content, MessageContent::Unsupported(_))
+        {
+            return Err("only your own sent messages can be edited".into());
+        }
         self.act(Command::Edit {
             conversation: id.clone(),
-            message,
+            message: msg.clone(),
             text: text.to_owned(),
-        })?;
-        Ok(preview)
+        })
     }
 
     pub fn unsend(&mut self, id: &ConversationId, message: MessageId) -> Result<(), String> {
@@ -1643,5 +1751,201 @@ mod tests {
         assert_eq!(unsupported_label("sticker"), "[a sticker]");
         assert!(unsupported_label("no_text").contains("call, poll"));
         assert_eq!(unsupported_label("story"), "[not shown here: story]");
+    }
+
+    /// A `Direct` whose connector only writes down the lines it is given.
+    fn recording(name: &str) -> (Direct, PathBuf) {
+        let file = std::env::temp_dir().join(format!("dm-cmds-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let script = r#"while IFS= read -r l; do printf '%s\n' "$l" >> "$0"; case "$l" in *shutdown*) exit;; esac; done"#;
+        let mut d = Direct::start(
+            Platform::Messenger,
+            "sh",
+            &["-c".into(), script.into(), file.display().to_string()],
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        d.handle(
+            Instant::now(),
+            HostEvent::Hello {
+                account: AccountId("100".into()),
+                platform: Platform::Messenger,
+                display_name: "Me".into(),
+                commands: vec![],
+            },
+            &mut out,
+        );
+        d.handle(
+            Instant::now(),
+            HostEvent::Event(ConnectorEvent::Conversations {
+                account: AccountId("100".into()),
+                conversations: vec![conv("1", Capabilities::FULL)],
+            }),
+            &mut out,
+        );
+        (d, file)
+    }
+
+    /// The commands of kind `cmd` the connector was given. Stops it first, so all are written.
+    fn sent(d: Direct, file: PathBuf, cmd: &str) -> Vec<serde_json::Value> {
+        drop(d);
+        let lines = std::fs::read_to_string(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
+        lines
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .filter(|v| v["cmd"] == cmd)
+            .collect()
+    }
+
+    fn receive(d: &mut Direct, id: &str, from_me: bool, ts_ms: i64) {
+        let mut m = plain(id);
+        m.from_me = from_me;
+        m.timestamp_ms = ts_ms;
+        d.store.apply(ConnectorEvent::Received(m), Instant::now());
+    }
+
+    /// The id of the pending copy left by sending `text`.
+    fn pending(d: &mut Direct, chat: &ConversationId, text: &str) -> MessageId {
+        d.send_text(chat, text.into()).unwrap();
+        d.store.messages(chat).last().unwrap().id.clone()
+    }
+
+    fn fail(d: &mut Direct, chat: &ConversationId, id: &MessageId) {
+        let local = id.0.strip_prefix("local:").unwrap().parse().unwrap();
+        d.store.apply(
+            ConnectorEvent::SendFailed {
+                conversation: chat.clone(),
+                local: crate::aio_core::LocalId(local),
+                error: "no".into(),
+            },
+            Instant::now(),
+        );
+    }
+
+    #[test]
+    fn edit_by_id_sends_edit_for_that_message() {
+        let (mut d, file) = recording("edit");
+        let chat = ConversationId("1".into());
+        receive(&mut d, "mine-old", true, 1);
+        receive(&mut d, "mine-new", true, 2);
+        d.edit(&chat, &MessageId("mine-old".into()), " fixed ")
+            .unwrap();
+        let got = sent(d, file, "edit");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["conversation"], "1");
+        assert_eq!(got[0]["message"], "mine-old");
+        assert_eq!(got[0]["text"], "fixed");
+    }
+
+    #[test]
+    fn edit_by_id_refuses_others_and_pending() {
+        let (mut d, file) = recording("edit-refuse");
+        let chat = ConversationId("1".into());
+        receive(&mut d, "theirs", false, 1);
+        receive(&mut d, "mine", true, 2);
+        let waiting = pending(&mut d, &chat, "wait");
+        let err = |d: &mut Direct, m: &str, text: &str| {
+            d.edit(&chat, &MessageId(m.into()), text).unwrap_err()
+        };
+        assert_eq!(err(&mut d, "mine", "  "), "nothing to change it to");
+        assert_eq!(
+            err(&mut d, "theirs", "x"),
+            "only your own sent messages can be edited"
+        );
+        assert_eq!(
+            err(&mut d, &waiting.0, "x"),
+            "that message is still sending"
+        );
+        assert_eq!(
+            err(&mut d, "nope", "x"),
+            "that message is not loaded in this chat"
+        );
+        fail(&mut d, &chat, &waiting);
+        assert_eq!(
+            err(&mut d, &waiting.0, "x"),
+            "only your own sent messages can be edited"
+        );
+        assert!(sent(d, file, "edit").is_empty());
+    }
+
+    #[test]
+    fn retry_message_resends_that_failed_one_only() {
+        let (mut d, file) = recording("retry");
+        let chat = ConversationId("1".into());
+        let older = pending(&mut d, &chat, "older");
+        let newer = pending(&mut d, &chat, "newer");
+        fail(&mut d, &chat, &older);
+        fail(&mut d, &chat, &newer);
+        d.retry_message(&chat, &older).unwrap();
+        assert_eq!(
+            d.retry_message(&chat, &older).unwrap_err(),
+            "that message is not a failed one in this chat"
+        );
+        let msgs = d.store.messages(&chat);
+        assert_eq!(msgs.len(), 2);
+        let left = msgs.iter().find(|m| m.id == newer).unwrap();
+        assert!(matches!(left.delivery, Delivery::Failed(_)));
+        let texts: Vec<String> = sent(d, file, "send")
+            .iter()
+            .map(|v| v["content"].to_string())
+            .collect();
+        assert_eq!(texts.len(), 3, "{texts:?}");
+        assert!(texts[2].contains("older"), "{texts:?}");
+    }
+
+    #[test]
+    fn react_to_by_id() {
+        let (mut d, file) = recording("react");
+        let chat = ConversationId("1".into());
+        receive(&mut d, "a", false, 1);
+        receive(&mut d, "b", false, 2);
+        d.react_to(&chat, &MessageId("a".into()), " ❤ ").unwrap();
+        let waiting = pending(&mut d, &chat, "wait");
+        assert_eq!(
+            d.react_to(&chat, &waiting, "❤").unwrap_err(),
+            "that message is still sending"
+        );
+        fail(&mut d, &chat, &waiting);
+        assert_eq!(
+            d.react_to(&chat, &waiting, "❤").unwrap_err(),
+            "that message was not sent"
+        );
+        assert_eq!(
+            d.react_to(&chat, &MessageId("nope".into()), "❤")
+                .unwrap_err(),
+            "that message is not loaded in this chat"
+        );
+        let got = sent(d, file, "react");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["message"], "a");
+        assert_eq!(got[0]["emoji"], "❤");
+    }
+
+    #[test]
+    fn a_refused_retry_keeps_the_failed_message() {
+        let (mut d, file) = recording("retry-refused");
+        let chat = ConversationId("1".into());
+        let id = pending(&mut d, &chat, "keep me");
+        fail(&mut d, &chat, &id);
+        let caps = Capabilities {
+            send_text: false,
+            ..Capabilities::FULL
+        };
+        d.store.apply(
+            ConnectorEvent::Conversations {
+                account: AccountId("100".into()),
+                conversations: vec![conv("1", caps)],
+            },
+            Instant::now(),
+        );
+        d.retry_message(&chat, &id).unwrap_err();
+        d.retry(&chat).unwrap_err();
+        let msgs = d.store.messages(&chat);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].id, id);
+        assert!(matches!(msgs[0].delivery, Delivery::Failed(_)));
+        drop(d);
+        let _ = std::fs::remove_file(file);
     }
 }

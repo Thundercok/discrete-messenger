@@ -10,6 +10,10 @@ interface ChatPickerModalProps {
   getChatLabel: (chat: Chat) => string;
   onSelect: (chatId: string) => void;
   onClose: () => void;
+  sheetMode?: boolean;
+  hasMoreChats?: boolean;
+  loadingMoreChats?: boolean;
+  onLoadMoreChats?: () => void;
 }
 
 export function ChatPickerModal({
@@ -19,6 +23,10 @@ export function ChatPickerModal({
   getChatLabel,
   onSelect,
   onClose,
+  sheetMode = false,
+  hasMoreChats = false,
+  loadingMoreChats = false,
+  onLoadMoreChats,
 }: ChatPickerModalProps) {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -80,6 +88,121 @@ export function ChatPickerModal({
       }
     }
   };
+
+  if (sheetMode) {
+    return (
+      <div
+        className="fixed inset-0 z-50 bg-black/25 flex items-start justify-center pt-20 px-4"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) {
+            onClose();
+          }
+        }}
+        role="dialog"
+        aria-modal="true"
+        aria-label="All sheets"
+      >
+        <div
+          className="w-full max-w-md border border-[#d2d0ce] bg-white shadow-lg text-[#242424]"
+          style={{
+            fontFamily:
+              "'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif",
+          }}
+        >
+          <div className="px-3 py-2 border-b border-[#e1dfdd] flex items-center gap-2 bg-[#f3f2f1]">
+            <input
+              ref={inputRef}
+              type="text"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setSelectedIndex(0);
+              }}
+              onKeyDown={handleKeyDown}
+              placeholder="Find sheet…"
+              aria-label="Find sheet"
+              className="flex-1 bg-white border border-[#c8c6c4] px-2 py-1 text-[12px] text-[#242424] placeholder:text-[#8a8886] focus:outline-none focus:border-[#107c41]"
+            />
+            <button
+              type="button"
+              onClick={onClose}
+              className="text-[11px] text-[#605e5c] hover:text-[#242424] px-1.5"
+            >
+              Esc
+            </button>
+          </div>
+
+          <div className="max-h-72 overflow-y-auto py-1">
+            {matches.length === 0 ? (
+              <div className="px-3 py-4 text-[12px] text-[#8a8886]">
+                No matching sheets.
+              </div>
+            ) : (
+              matches.map((chat, idx) => {
+                const displayName = getChatLabel(chat);
+                const isHighlighted = idx === selectedIndex;
+                const isActive = chat.id === activeChatId;
+                const muted = backend.isChatMuted(chat);
+
+                return (
+                  <button
+                    key={chat.id}
+                    type="button"
+                    onMouseEnter={() => setSelectedIndex(idx)}
+                    onClick={() => {
+                      onSelect(chat.id);
+                      onClose();
+                    }}
+                    className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 text-[12px] ${
+                      isHighlighted
+                        ? 'bg-[#e1f0e7] text-[#107c41]'
+                        : 'text-[#323130] hover:bg-[#f3f2f1]'
+                    }`}
+                  >
+                    <span
+                      className={`min-w-0 truncate ${
+                        chat.unreadCount > 0 || isActive ? 'font-semibold' : ''
+                      }`}
+                    >
+                      {displayName}
+                      {isActive && (
+                        <span className="ml-2 text-[11px] font-normal text-[#605e5c]">
+                          (active)
+                        </span>
+                      )}
+                    </span>
+
+                    <span className="shrink-0 flex items-center gap-2 text-[11px] tabular-nums text-[#605e5c]">
+                      {chat.pinned && <span>pinned</span>}
+                      {muted && <span>muted</span>}
+                      {chat.unreadCount > 0 && (
+                        <span className="font-semibold text-[#107c41]">
+                          ({chat.unreadCount})
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          {hasMoreChats && onLoadMoreChats && (
+            <div className="border-t border-[#e1dfdd] px-3 py-2 bg-[#faf9f8] flex justify-end">
+              <button
+                type="button"
+                disabled={loadingMoreChats}
+                onClick={onLoadMoreChats}
+                className="text-[11px] text-[#107c41] hover:underline disabled:opacity-50"
+              >
+                {loadingMoreChats ? 'Loading…' : 'Load more sheets'}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

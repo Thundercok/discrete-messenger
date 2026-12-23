@@ -647,6 +647,11 @@ impl Store {
         names
     }
 
+    /// Whether nothing older than the loaded messages of `id` exists.
+    pub fn reached_start(&self, id: &ConversationId) -> bool {
+        self.conversations.get(id).is_some_and(|c| c.reached_start)
+    }
+
     pub fn messages(&self, id: &ConversationId) -> &[Message] {
         self.conversations
             .get(id)
@@ -847,18 +852,35 @@ impl Store {
 
     /// The newest failed message of ours in `id`, taken out of the view so it can be sent
     /// again.
-    pub fn take_last_failed(
-        &mut self,
-        id: &ConversationId,
-    ) -> Option<(MessageContent, Option<MessageId>)> {
+    pub fn take_last_failed(&mut self, id: &ConversationId) -> Option<Message> {
+        let newest = self
+            .messages(id)
+            .iter()
+            .rev()
+            .find(|m| m.from_me && matches!(m.delivery, Delivery::Failed(_)))?
+            .id
+            .clone();
+        self.take_failed(id, &newest)
+    }
+
+    /// The failed message of ours `msg` in `id`, taken out of the view so it can be sent
+    /// again.
+    pub fn take_failed(&mut self, id: &ConversationId, msg: &MessageId) -> Option<Message> {
         let conv = self.conversations.get_mut(id)?;
         let pos = conv
             .messages
             .iter()
-            .rposition(|m| m.from_me && matches!(m.delivery, Delivery::Failed(_)))?;
+            .position(|m| &m.id == msg && m.from_me && matches!(m.delivery, Delivery::Failed(_)))?;
         let m = conv.messages.remove(pos);
         conv.ids.remove(&m.id);
-        Some((m.content, m.reply_to))
+        Some(m)
+    }
+
+    /// Puts a taken message back, when sending it again was refused.
+    pub fn restore(&mut self, id: &ConversationId, msg: Message) {
+        if let Some(conv) = self.conversations.get_mut(id) {
+            conv.insert(msg);
+        }
     }
 
     pub fn apply(&mut self, event: ConnectorEvent, now: Instant) -> Vec<Change> {
@@ -1773,13 +1795,13 @@ mod tests {
             .unwrap();
         s.connector_lost("gone");
         assert_eq!(
-            s.take_last_failed(&a),
+            s.take_last_failed(&a).map(|m| (m.content, m.reply_to)),
             Some((MessageContent::Text("two".into()), None))
         );
         assert_eq!(
-            s.take_last_failed(&a),
+            s.take_last_failed(&a).map(|m| (m.content, m.reply_to)),
             Some((MessageContent::Text("one".into()), None))
         );
-        assert_eq!(s.take_last_failed(&a), None);
+        assert!(s.take_last_failed(&a).is_none());
     }
 }
