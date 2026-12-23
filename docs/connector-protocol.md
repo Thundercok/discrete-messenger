@@ -1,8 +1,8 @@
-# AIO connector protocol, version 1
+# discrete-messenger connector protocol, version 1
 
-A connector is a separate program that AIO starts and talks to over its stdin and stdout, one
+A connector is a separate program that discrete-messenger starts and talks to over its stdin and stdout, one
 JSON object per line (UTF-8, `\n` terminated, at most 1 MiB per line). The connector writes
-diagnostics to stderr only; AIO sends that to a log file, never to the terminal it draws on.
+diagnostics to stderr only; discrete-messenger sends that to a log file, never to the terminal it draws on.
 
 Every line carries `"v": 1`. A reader rejects a line with another version, invalid JSON or an
 unknown `event`/`cmd`, reports it by length only and keeps going. **Error texts never quote the
@@ -13,13 +13,13 @@ The implementations are `tui/src/connector.rs` (host side) and
 [`connector-protocol/sample.jsonl`](connector-protocol/sample.jsonl), which the connector's
 encoder generated.
 
-## Commands (AIO → connector)
+## Commands (discrete-messenger → connector)
 
 | `cmd` | Fields | Answer |
 |---|---|---|
 | `load_conversations` | | `conversations` |
 | `load_history` | `conversation`, `before_ms` (optional, exclusive), `limit` | `history` |
-| `send` | `conversation`, `local` (AIO's id for the pending message), `content`, `reply_to` (optional: the message answered), `mentions` (optional: `[{"id","name"}]`, people tagged; each one's `@` and `name` is in the text, in that order) | `send_confirmed` or `send_failed`, same `local` |
+| `send` | `conversation`, `local` (the app's id for the pending message), `content`, `reply_to` (optional: the message answered), `mentions` (optional: `[{"id","name"}]`, people tagged; each one's `@` and `name` is in the text, in that order) | `send_confirmed` or `send_failed`, same `local` |
 | `load_more_conversations` | | `conversation_updated` for each older conversation found |
 | `react` | `conversation`, `message`, `emoji` (empty removes this account's reaction) | `reaction` from this account, or `action_failed` |
 | `edit` | `conversation`, `message` (one of this account's), `text` | `received` with `edited`, or `action_failed` |
@@ -29,15 +29,15 @@ encoder generated.
 | `mark_read` | `conversation`, `up_to_ms` | nothing; ignored where `open_marks_read` is false or the time is not newer than the last one |
 | `shutdown` | | the connector emits `status disconnected` and exits 0 |
 
-AIO closes stdin and kills the process 2 s after `shutdown` if it has not exited.
+discrete-messenger closes stdin and kills the process 2 s after `shutdown` if it has not exited.
 
-## Events (connector → AIO)
+## Events (connector → discrete-messenger)
 
 | `event` | Fields |
 |---|---|
-| `hello` | `platform` (`messenger`), `account`, `display_name` (optional), `commands` (optional: every `cmd` this connector understands; the host does not send others, and says the connector needs rebuilding). Always the first line. |
+| `hello` | `platform` (`messenger` or `discord`), `account`, `display_name` (optional), `commands` (optional: every `cmd` this connector understands; the host does not send others, and tells the user the connector does not support that command). Always the first line. |
 | `status` | `status` (`connecting`, `connected`, `reconnecting`, `auth_expired`, `disconnected`, `failed`), `attempt`, `detail` (optional, never secret) |
-| `conversations` | `conversations`: the full list, replacing what AIO had |
+| `conversations` | `conversations`: the full list, replacing what discrete-messenger had |
 | `conversation_updated` | `conversation`: one entry, merged |
 | `history` | `conversation`, `messages` (oldest first), `reached_start` |
 | `received` | `message`: live, including the echo of our own send |
@@ -50,21 +50,21 @@ AIO closes stdin and kills the process 2 s after `shutdown` if it has not exited
 | `action_failed` | `conversation`, `message` (empty for `mute`), `action` (`react`, `edit`, `unsend`, `delete_for_me`, `mute`), `error`: refused, or not confirmed within 15 s |
 
 A conversation is `id`, `title` (optional; a 1:1 chat without one is named after its peer),
-`participants` (`id`, optional `name`), `last_activity_ms`, `unread` (optional: when absent AIO
+`participants` (`id`, optional `name`), `last_activity_ms`, `unread` (optional: when absent discrete-messenger
 keeps its own count), `is_group`, `e2ee`, `muted_until_ms` (optional: absent or 0 when
 notifications are on, negative when muted until turned off, otherwise the time in ms the mute
-ends; AIO does not ring for a muted chat) and `capabilities`:
+ends; discrete-messenger does not ring for a muted chat) and `capabilities`:
 
 | Capability | Meaning |
 |---|---|
-| `send_text` | Text sends are delivered. False means AIO refuses the send before it reaches the connector. |
+| `send_text` | Text sends are delivered. False means discrete-messenger refuses the send before it reaches the connector. |
 | `send_attachment` | Files can be sent. |
 | `react` | Reactions can be sent. |
 | `full_history` | `load_history` returns real pages. |
-| `open_marks_read` | The connector takes `mark_read`: AIO marks the chat it shows read on the server while the terminal has focus. |
+| `open_marks_read` | The connector takes `mark_read`: discrete-messenger marks the chat it shows read on the server while the terminal has focus. |
 
 A message is `id`, `conversation`, `sender`, `from_me`, `ts_ms`, `content`, and optionally
-`reply_to` (the id it answers) and `edited` (true when `content` is a later version: AIO
+`reply_to` (the id it answers) and `edited` (true when `content` is a later version: discrete-messenger
 replaces the message with the same `id` instead of adding one).
 
 Message `content` is tagged by `type`: `text` (`text`), `image`/`file`/`video`/`audio`
@@ -73,13 +73,13 @@ Message `content` is tagged by `type`: `text` (`text`), `image`/`file`/`video`/`
 
 ## Rules
 
-- History messages and live messages may overlap; AIO de-duplicates by message id.
-- `received` for our own message can arrive before `send_confirmed`; AIO reconciles both.
+- History messages and live messages may overlap; discrete-messenger de-duplicates by message id.
+- `received` for our own message can arrive before `send_confirmed`; discrete-messenger reconciles both.
 - `auth_expired` means only a person can fix it (sign in again). The connector then stops
   trying and waits for `shutdown`.
 - Nothing on this channel carries cookies, tokens or passwords.
-- Additions within version 1 are optional fields and new events or commands. AIO skips an
+- Additions within version 1 are optional fields and new events or commands. discrete-messenger skips an
   event it does not know instead of treating the connector as broken.
-- If the connector process exits, AIO marks pending sends failed (`/retry` sends them
+- If the connector process exits, discrete-messenger marks pending sends failed (`/retry` sends them
   again), starts it again after 1 s, 4 s and 16 s, then waits for `/reconnect`. It does not
   restart after `auth_expired` or `failed`.

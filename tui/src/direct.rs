@@ -1,5 +1,4 @@
-//! Direct mode: AIO Core fed by a connector process, with no Matrix, Synapse, bridge or
-//! iamb token involved. The TUI reads `AppEvent`s from here and projects the core's state
+//! AIO Core fed by a connector process. The TUI reads `AppEvent`s from here and projects the core's state
 //! into its view; it never waits on the network.
 
 use std::collections::{HashMap, HashSet};
@@ -16,11 +15,12 @@ use crate::aio_core::{
     Delivery, Message, MessageContent, MessageId, Participant, Store,
 };
 use crate::connector::{ConnectorHost, HostEvent, Timed};
-use crate::matrix::MsgEvent;
+use crate::platform::Platform;
+use crate::view::MsgEvent;
 
 /// The session user id the TUI uses for this account's own messages in direct mode, so the
 /// existing renderer labels them "me".
-pub const ME: &str = "direct:me";
+pub use crate::view::ME;
 pub const HISTORY_CACHE: usize = 24;
 pub const HISTORY_PAGE: usize = 50;
 /// Restarts of a connector that stopped by itself, before giving up until `/reconnect`.
@@ -89,6 +89,8 @@ pub enum Target {
 
 pub struct Direct {
     pub store: Store,
+    /// Whose connector this is: names it in what the app says, and picks its log file.
+    platform: Platform,
     host: Option<ConnectorHost>,
     rx: Receiver<Timed>,
     account: Option<AccountId>,
@@ -112,40 +114,73 @@ pub struct Direct {
     connector_commands: Vec<String>,
 }
 
-const OLD_CONNECTOR: &str = "the Messenger connector is older than this AIO and cannot do that: \
-     quit and start aio-messenger again, which rebuilds it (or run cargo build --release in \
-     connectors/messenger)";
+/// What a refused command says when the connector did not list it among what it can do.
+fn not_supported(platform: Platform, cmd: &Command) -> String {
+    let typed = match crate::connector::command_name(cmd) {
+        "delete_for_me" => "delete",
+        name => name,
+    };
+    format!(
+        "{} can't do that: its connector does not support /{typed} (if it was just updated, \
+         quit and start again to rebuild it)",
+        platform.label()
+    )
+}
 
-/// `$AIO_CONNECTOR_LOG`, else `$XDG_STATE_HOME/aio/messenger-connector.log`, else
-/// `~/.local/state/aio/messenger-connector.log`.
-pub fn log_path() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("AIO_CONNECTOR_LOG") {
-        return Some(p.into());
+/// The log of `platform`'s connector: `$XDG_STATE_HOME/discrete-messenger/<name>-connector.log`,
+/// else under `~/.local/state`. For Messenger, `$DM_CONNECTOR_LOG` comes first.
+pub fn log_path(platform: Platform) -> Option<PathBuf> {
+    // Tests must not read (or report) the user's real log.
+    if cfg!(test) {
+        return None;
+    }
+    if platform == Platform::Messenger {
+        if let Some(p) = crate::settings::var("CONNECTOR_LOG") {
+            return Some(p.into());
+        }
     }
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("aio/messenger-connector.log"))
+    Some(base.join(format!(
+        "discrete-messenger/{}-connector.log",
+        platform.name()
+    )))
 }
 
-/// `$AIO_PINS`, else `$XDG_CONFIG_HOME/aio/pins.json`, else `~/.config/aio/pins.json`:
-/// the ids of pinned chats, nothing else.
+/// `$DM_PINS`, else `$XDG_CONFIG_HOME/discrete-messenger/pins.json`, else
+/// `~/.config/discrete-messenger/pins.json`: the ids of pinned chats, nothing else.
 pub fn pins_path() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("AIO_PINS") {
+    // Tests must not read or write the user's real pins.
+    if cfg!(test) {
+        return None;
+    }
+    if let Some(p) = crate::settings::var("PINS") {
         return Some(p.into());
     }
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("aio/pins.json"))
+    Some(base.join("discrete-messenger/pins.json"))
 }
 
-/// Pinned chat ids; a missing or unreadable file is no pins.
+/// Pinned chats as room ids (`messenger:123`); a missing or unreadable file is no pins. A
+/// bare id, saved before there was more than one platform, is a Messenger chat.
 pub fn load_pins(path: &std::path::Path) -> HashSet<String> {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
-        .map(|v| v.into_iter().collect())
+        .map(|v| {
+            v.into_iter()
+                .map(|id| {
+                    if id.contains(':') {
+                        id
+                    } else {
+                        format!("{}:{id}", Platform::Messenger.name())
+                    }
+                })
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -169,8 +204,12 @@ pub fn rotate_log(path: &std::path::Path, max: u64) {
     }
 }
 
-fn log_sink() -> Stdio {
-    let Some(path) = log_path() else {
+fn log_sink(platform: Platform) -> Stdio {
+    // Tests start real child processes; they must not write to (or rotate) the user's log.
+    if cfg!(test) {
+        return Stdio::null();
+    }
+    let Some(path) = log_path(platform) else {
         return Stdio::null();
     };
     if let Some(dir) = path.parent() {
@@ -187,18 +226,29 @@ fn log_sink() -> Stdio {
 }
 
 impl Direct {
-    /// Starts the connector. `program` and `args` must not carry secrets.
-    pub fn start(program: &str, args: &[String]) -> io::Result<Self> {
+    /// Starts `platform`'s connector. `program` and `args` must not carry secrets.
+    pub fn start(platform: Platform, program: &str, args: &[String]) -> io::Result<Self> {
         let (tx, rx) = mpsc::channel();
-        let host = ConnectorHost::spawn(program, args, log_sink(), tx.clone())?;
-        let mut d = Self::with(Some(host), rx);
+        let host = ConnectorHost::spawn(program, args, log_sink(platform), tx.clone())?;
+        let mut d = Self::with(Some(host), rx).for_platform(platform);
         d.spawn = Some((program.to_owned(), args.to_vec(), tx));
         Ok(d)
     }
 
+    /// A connector that would not start: stopped, until `/reconnect` starts it.
+    pub fn unstarted(platform: Platform, program: &str, args: &[String]) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let mut d = Self::with(None, rx).for_platform(platform);
+        d.spawn = Some((program.to_owned(), args.to_vec(), tx));
+        d
+    }
+
+    /// A Messenger connector already started (or none, in tests); `for_platform` says
+    /// otherwise.
     pub fn with(host: Option<ConnectorHost>, rx: Receiver<Timed>) -> Self {
         Self {
             store: Store::new(HISTORY_CACHE, HISTORY_PAGE),
+            platform: Platform::Messenger,
             host,
             rx,
             account: None,
@@ -212,13 +262,23 @@ impl Direct {
             last_status: None,
             was_down: false,
             read_marks: HashMap::new(),
-            read_receipts: std::env::var("AIO_READ_RECEIPTS").map_or(true, |v| v != "0"),
+            read_receipts: crate::settings::var("READ_RECEIPTS").is_none_or(|v| v != "0"),
             connector_commands: Vec::new(),
         }
     }
 
+    pub fn for_platform(mut self, platform: Platform) -> Self {
+        self.platform = platform;
+        self
+    }
+
+    /// The connector has sent its chat list at least once.
+    pub fn listed(&self) -> bool {
+        self.first_list_seen
+    }
+
     /// Marks the shown chat read on the server up to its newest message, once per newer
-    /// message. `AIO_READ_RECEIPTS=0` turns it off; so does a connector that cannot.
+    /// message. `DM_READ_RECEIPTS=0` turns it off; so does a connector that cannot.
     pub fn mark_read(&mut self, id: &ConversationId) {
         if !self.read_receipts {
             return;
@@ -278,7 +338,7 @@ impl Direct {
         };
         self.restarts += 1;
         self.was_down = true;
-        match ConnectorHost::spawn(&program, &args, log_sink(), tx) {
+        match ConnectorHost::spawn(&program, &args, log_sink(self.platform), tx) {
             Ok(host) => {
                 self.host = Some(host);
                 self.last_status = None;
@@ -655,7 +715,7 @@ impl Direct {
             return Err("the connector is not running".into());
         }
         if !self.connector_knows(&cmd) {
-            return Err(OLD_CONNECTOR.into());
+            return Err(not_supported(self.platform, &cmd));
         }
         match self.send(cmd) {
             None => Ok(()),
@@ -836,7 +896,7 @@ pub fn find<'a>(msgs: &'a [Message], query: &str) -> Vec<(usize, &'a Message)> {
                 }
                 _ => return false,
             };
-            crate::matrix::search_form(query, hay).contains(&needle)
+            crate::view::search_form(query, hay).contains(&needle)
         })
         .map(|(i, m)| (i + 1, m))
         .collect()
@@ -1059,7 +1119,7 @@ pub fn fetch_media(url: &str, name: &str) -> Result<PathBuf, String> {
     if bytes.len() as u64 > MEDIA_MAX_BYTES {
         return Err("attachment larger than 200 MB".into());
     }
-    let dir = crate::matrix::home_dir().join("Downloads/messenger");
+    let dir = crate::view::home_dir().join("Downloads/messenger");
     std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir: {e}"))?;
     let dest = media_file_name(&dir, name);
     std::fs::OpenOptions::new()
@@ -1073,6 +1133,13 @@ pub fn fetch_media(url: &str, name: &str) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tests_never_read_the_users_pins_or_log() {
+        assert_eq!(pins_path(), None);
+        assert_eq!(log_path(Platform::Messenger), None);
+        assert_eq!(log_path(Platform::Discord), None);
+    }
+
     #[test]
     fn links_are_found_without_the_sentence_around_them() {
         assert_eq!(
@@ -1417,7 +1484,8 @@ mod tests {
             ]
         );
         // A real child that exits at once.
-        let mut d = Direct::start("sh", &["-c".into(), "exit 0".into()]).unwrap();
+        let mut d =
+            Direct::start(Platform::Messenger, "sh", &["-c".into(), "exit 0".into()]).unwrap();
         let wait_for = |d: &mut Direct, want: &dyn Fn(&AppEvent) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {

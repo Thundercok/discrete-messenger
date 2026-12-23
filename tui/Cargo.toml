@@ -1,5 +1,5 @@
 [package]
-name = "messenger-tui"
+name = "discrete-messenger-tui"
 version = "0.1.0"
 edition = "2021"
 

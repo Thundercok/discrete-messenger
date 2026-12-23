@@ -1,13 +1,10 @@
 //! AIO Core: platform-independent account, conversation and message state.
 //!
 //! Connectors push `ConnectorEvent`s in and receive `Command`s out; the UI reads the
-//! `Store` and redraws what `apply` reports as changed. Nothing here knows about Matrix
-//! or Facebook. The boundary is event-shaped rather than request/response because on
+//! `Store` and redraws what `apply` reports as changed. Nothing here knows about one
+//! platform. The boundary is event-shaped rather than request/response because on
 //! Messenger's LightSpeed gateway the answer to a history request arrives as pushes on
 //! the sync stream, not as a reply to the request.
-//!
-//! Not wired into the TUI yet: the Matrix path in `matrix.rs` stays the runtime until a
-//! direct Messenger connector is validated.
 #![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet, VecDeque};

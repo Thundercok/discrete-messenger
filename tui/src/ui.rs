@@ -27,9 +27,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
     app::{App, CommandAction, Focus, UiExit},
-    matrix::{format_rel_time, sender_color, sender_label, MsgEvent},
     platform::{Platform, PlatformFilter},
-    work_client::SessionContext,
+    view::{format_rel_time, sender_color, sender_label, MsgEvent},
 };
 
 fn border_style(active: bool) -> Style {
@@ -46,10 +45,22 @@ fn cols(s: &str) -> usize {
 }
 
 /// `s` cut to at most `max` columns, ending in "…" when cut.
-/// The `[M]` platform tag and its space before a chat name. Direct mode is Messenger only, so
-/// there it would tag every chat with the same thing.
+/// The `[M]` platform tag and its space before a chat name. With one platform it would tag
+/// every chat with the same thing, so it is left out.
+/// One link dot per connector ("M● D●").
+fn link_dots(app: &App) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    for (i, p) in app.platforms().into_iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw(" "));
+        }
+        spans.extend(app.link(p).dot_spans(p));
+    }
+    spans
+}
+
 fn badge(app: &App, source: Platform) -> Vec<Span<'static>> {
-    if app.direct.is_some() {
+    if !app.multi_platform() {
         vec![]
     } else {
         vec![source.badge_span(), Span::raw(" ")]
@@ -57,7 +68,7 @@ fn badge(app: &App, source: Platform) -> Vec<Span<'static>> {
 }
 
 fn badge_cols(app: &App) -> usize {
-    if app.direct.is_some() {
+    if !app.multi_platform() {
         0
     } else {
         4
@@ -236,14 +247,12 @@ fn build_message_lines(
     events: &[MsgEvent],
     thumbs: &HashMap<String, Vec<Line<'static>>>,
     member_names: &HashMap<String, String>,
-    session: &SessionContext,
 ) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut last_day = String::new();
     let mut last_sender = String::new();
     let mut last_ts_ms: i64 = 0;
-    // Direct mode numbers attachments as `/o N` and `/s N` count them: 1 is the newest.
-    let direct = session.homeserver.starts_with("direct:");
+    // Attachments are numbered as `/o N` and `/s N` count them: 1 is the newest.
     let mut media_left = events.iter().filter(|e| is_media(&e.msgtype)).count();
 
     for ev in events {
@@ -284,8 +293,8 @@ fn build_message_lines(
                 lines.push(Line::default());
             }
             let hm = dt.format("%H:%M").to_string();
-            let who = sender_label(&ev.sender, session, member_names);
-            let color = sender_color(&ev.sender, session);
+            let who = sender_label(&ev.sender, member_names);
+            let color = sender_color(&ev.sender);
             lines.push(Line::from(vec![
                 Span::styled(who, Style::default().fg(color).add_modifier(Modifier::BOLD)),
                 Span::styled(format!("  {hm}"), Style::default().fg(Color::DarkGray)),
@@ -300,13 +309,7 @@ fn build_message_lines(
                 if let Some(thumb) = ev.url.as_ref().and_then(|u| thumbs.get(u)) {
                     lines.extend(thumb.iter().cloned());
                 }
-                let hint = if !session.allow_media_download() {
-                    "(zero-disk: view/save disabled)".to_string()
-                } else if direct {
-                    media_hint(media_n)
-                } else {
-                    "(/o open · /s save)".to_string()
-                };
+                let hint = media_hint(media_n);
                 lines.push(Line::from(vec![
                     Span::raw("  "),
                     Span::styled(
@@ -318,16 +321,10 @@ fn build_message_lines(
                 ]));
             }
             "m.file" | "m.video" | "m.audio" => {
-                let hint = if !session.allow_media_download() {
-                    "(zero-disk: save disabled)".to_string()
-                } else if direct {
-                    media_hint(media_n)
-                } else {
-                    "(/s save)".to_string()
-                };
+                let hint = media_hint(media_n);
                 let icon = match ev.msgtype.as_str() {
-                    "m.audio" if direct => "🔊",
-                    "m.video" if direct => "🎬",
+                    "m.audio" => "🔊",
+                    "m.video" => "🎬",
                     _ => "📎",
                 };
                 lines.push(Line::from(vec![
@@ -377,11 +374,7 @@ fn draw_inline_header(f: &mut Frame, app: &App, area: Rect) {
         format!(" [{}]", app.platform_filter.label())
     };
 
-    let health_w = if app.session.work_client {
-        6 // "[WORK]"
-    } else {
-        app.health.dot_width()
-    };
+    let health_w = (3 * app.platforms().len()).saturating_sub(1); // "M● D●"
     let right_w = 1
         + cols(&filter_tag)
         + if filter_tag.is_empty() { 0 } else { 1 }
@@ -391,7 +384,7 @@ fn draw_inline_header(f: &mut Frame, app: &App, area: Rect) {
 
     let (badge_spans, raw_name) = match app.selected_room() {
         Some(r) => (badge(app, r.source), r.name.as_str()),
-        None => (vec![], "aio-messenger"),
+        None => (vec![], "discrete-messenger"),
     };
     let badge_w = badge_spans.iter().map(|s| cols(&s.content)).sum::<usize>();
     let left_overhead = 2 + badge_w + 1;
@@ -423,16 +416,7 @@ fn draw_inline_header(f: &mut Frame, app: &App, area: Rect) {
         ));
     }
     spans.push(Span::raw(" "));
-    if app.session.work_client {
-        spans.push(Span::styled(
-            "[WORK]",
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        ));
-    } else {
-        spans.extend(app.health.dot_spans());
-    }
+    spans.extend(link_dots(app));
     if !scroll_badge.is_empty() {
         spans.push(Span::styled(
             scroll_badge,
@@ -479,7 +463,7 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
                 ])
                 .split(area);
 
-            let filter_pill = if app.direct.is_some() {
+            let filter_pill = if !app.multi_platform() {
                 String::new()
             } else {
                 format!("[{}]", app.platform_filter.label())
@@ -574,7 +558,7 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
                 .collect();
             if items.is_empty() {
                 f.render_widget(
-                    Paragraph::new(if app.direct.is_some() {
+                    Paragraph::new(if !app.multi_platform() {
                         "  No matching chats"
                     } else {
                         "  No matching chats (press ^T to change platform)"
@@ -586,7 +570,7 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
                 f.render_widget(List::new(items), rows[1]);
             }
 
-            let hint = Paragraph::new(if app.direct.is_some() {
+            let hint = Paragraph::new(if !app.multi_platform() {
                 "↑↓ select · type filter · Enter switch · Esc cancel"
             } else {
                 "↑↓ select · type filter · ^T platform · Enter switch · Esc cancel"
@@ -614,7 +598,7 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
                 match key.code {
                     KeyCode::Esc => break None,
                     KeyCode::Char('c') | KeyCode::Char('o') if ctrl => break None,
-                    KeyCode::Char('t') if ctrl && app.direct.is_none() => {
+                    KeyCode::Char('t') if ctrl && app.multi_platform() => {
                         app.platform_filter = app.platform_filter.next();
                         sel = 0;
                     }
@@ -661,7 +645,7 @@ fn new_inline_terminal(lines: u16) -> io::Result<Terminal<CrosstermBackend<io::S
     )
 }
 
-/// A terminal bell for a new message the reader is not looking at (`AIO_BELL=0`: none).
+/// A terminal bell for a new message the reader is not looking at (`DM_BELL=0`: none).
 fn ring_if_owed(app: &mut App) {
     use std::io::Write;
     let mut out = io::stdout();
@@ -751,12 +735,8 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                                 msg_area,
                             );
                         } else {
-                            let mut lines = build_message_lines(
-                                events,
-                                &app.thumbs,
-                                &app.member_names,
-                                &app.session,
-                            );
+                            let mut lines =
+                                build_message_lines(events, &app.thumbs, &app.member_names);
                             lines.extend(typing_line(app));
                             let width = msg_area.width.max(1) as usize;
                             let lines = wrap_hanging(lines, width);
@@ -792,7 +772,7 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
 
                 let prompt_prefix = "› ";
                 let max_in = rows[2].width.saturating_sub(3) as usize;
-                let masked = app.login_mode || app.input.starts_with("/login ");
+                let masked = app.input.starts_with("/login ");
                 let shown = if masked {
                     "•".repeat(app.input.chars().count())
                 } else {
@@ -809,7 +789,8 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                     ),
                     if app.input.is_empty() {
                         Span::styled(
-                            app.read_only_reason().unwrap_or("Message or /help…"),
+                            app.read_only_reason()
+                                .unwrap_or_else(|| "Message or /help…".into()),
                             Style::default().fg(Color::DarkGray),
                         )
                     } else {
@@ -818,7 +799,7 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                 ]);
                 f.render_widget(Paragraph::new(input_line), rows[2]);
 
-                let hint = if app.direct.is_some() {
+                let hint = if !app.multi_platform() {
                     "←→ chat · ^O pick · ^F full · /help · ^D quit"
                 } else {
                     "←→ chat · ^O pick · ^T filter · ^F full · /help · ^D quit"
@@ -828,17 +809,9 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                 } else {
                     format!("{}  │  {hint}", app.status)
                 };
-                let dock = if app.session.work_client {
-                    format!("[WORK · zero-disk]  │  {dock}")
-                } else {
-                    let warn = match app.link_note() {
-                        Some(n) => Some(format!("Messenger {n}")),
-                        None => app.health.warning_banner().filter(|_| app.direct.is_none()),
-                    };
-                    match warn {
-                        Some(w) => format!("⚠ {w}  │  {dock}"),
-                        None => dock,
-                    }
+                let dock = match app.link_note() {
+                    Some(n) => format!("⚠ {n}  │  {dock}"),
+                    None => dock,
                 };
                 f.render_widget(
                     Paragraph::new(truncate_chars(&dock, rows[3].width as usize))
@@ -1194,7 +1167,7 @@ fn draw_messages(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
-    let mut lines = build_message_lines(events, &app.thumbs, &app.member_names, &app.session);
+    let mut lines = build_message_lines(events, &app.thumbs, &app.member_names);
     lines.extend(typing_line(app));
 
     let text_area = Rect {
@@ -1236,8 +1209,8 @@ fn typing_line(app: &App) -> Option<Line<'static>> {
 /// Whether a letter typed in the full-screen chat list starts a message instead of acting on
 /// the list. j, k, q and / keep their list meaning everywhere; in direct mode every other
 /// character is typing, so "hello" does not open an attachment on its "o" or "ok" save one.
-fn list_key_starts_typing(c: char, direct: bool) -> bool {
-    direct && !matches!(c, 'j' | 'k' | 'q' | '/')
+fn list_key_starts_typing(c: char) -> bool {
+    !matches!(c, 'j' | 'k' | 'q' | '/')
 }
 
 /// The last help row when not all of it fits: how to make room, in each layout.
@@ -1291,7 +1264,7 @@ fn draw_input(f: &mut Frame, app: &App, area: Rect) {
 
     let inner = block.inner(area);
     let max_in = inner.width.saturating_sub(1) as usize;
-    let masked = app.login_mode || app.input.starts_with("/login ");
+    let masked = app.input.starts_with("/login ");
     let shown = if masked {
         "•".repeat(app.input.chars().count())
     } else {
@@ -1324,36 +1297,20 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     let help = match app.focus {
         Focus::Input => "Enter send · ^J new line · Esc chat list · PgUp/PgDn scroll · ^F dock · /help",
         Focus::Search => "type part of a name · Enter pick · Esc cancel",
-        Focus::Chats if app.direct.is_some() => {
+        Focus::Chats if !app.multi_platform() => {
             "↑↓/jk chats · / search · ^B sidebar · ^F dock · Enter/Tab type · /help · q quit"
         }
         Focus::Chats => {
             "↑↓/jk chats · / search · ^T filter · ^B sidebar · ^F dock · Enter/Tab type · r refresh · q quit"
         }
     };
-    let mut spans = if app.session.work_client {
-        vec![Span::styled(
-            "[WORK · zero-disk]",
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )]
-    } else {
-        app.health.dot_spans()
-    };
+    let mut spans = link_dots(app);
     spans.push(Span::styled("  │  ", Style::default().fg(Color::DarkGray)));
     if let Some(n) = app.link_note() {
         spans.push(Span::styled(
-            format!("⚠ Messenger {n}  │  "),
+            format!("⚠ {n}  │  "),
             Style::default().fg(Color::Yellow),
         ));
-    } else if !app.session.work_client && app.direct.is_none() {
-        if let Some(w) = app.health.warning_banner() {
-            spans.push(Span::styled(
-                format!("⚠ {w}  │  "),
-                Style::default().fg(Color::Yellow),
-            ));
-        }
     }
     if !app.status.is_empty() {
         spans.push(Span::styled(
@@ -1439,7 +1396,7 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
                         KeyCode::Char(c)
                             if !ctrl
                                 && !key.modifiers.contains(KeyModifiers::ALT)
-                                && list_key_starts_typing(c, app.direct.is_some()) =>
+                                && list_key_starts_typing(c) =>
                         {
                             app.focus = Focus::Input;
                             app.insert_char(c);
@@ -1574,24 +1531,24 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::work_client::{SecretString, DEFAULT_HOMESERVER, DEFAULT_USER_ID};
 
-    #[test]
-    fn the_footer_names_the_keys_for_where_typing_goes() {
-        let session = std::sync::Arc::new(SessionContext::new(
-            DEFAULT_HOMESERVER.into(),
-            DEFAULT_USER_ID.into(),
-            SecretString::new(String::new()),
-            false,
-            false,
-        ));
-        let mut app = App::new_without_threads(
-            session,
-            true,
+    fn test_app(zen: bool) -> App {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        App::new(
+            zen,
             None,
             PlatformFilter::All,
             crate::app::DEFAULT_INLINE_LINES,
-        );
+            crate::app::Connectors {
+                list: vec![(Platform::Messenger, crate::direct::Direct::with(None, rx))],
+            },
+            Vec::new(),
+        )
+    }
+
+    #[test]
+    fn the_footer_names_the_keys_for_where_typing_goes() {
+        let mut app = test_app(true);
         let footer = |app: &App| {
             let mut term = Terminal::new(ratatui::backend::TestBackend::new(200, 1)).unwrap();
             term.draw(|f| draw_status(f, app, f.area())).unwrap();
@@ -1614,15 +1571,11 @@ mod tests {
     #[test]
     fn letters_typed_in_the_chat_list_start_a_message_in_direct_mode() {
         for c in ['h', 'o', 's', 'm', 'r', 'x', 'đ', 'Ô', '1', ' '] {
-            assert!(list_key_starts_typing(c, true), "{c}");
+            assert!(list_key_starts_typing(c), "{c}");
         }
         for c in ['j', 'k', 'q', '/'] {
-            assert!(!list_key_starts_typing(c, true), "{c}");
+            assert!(!list_key_starts_typing(c), "{c}");
         }
-        assert!(
-            !list_key_starts_typing('o', false),
-            "Matrix mode keeps its list keys"
-        );
     }
 
     #[test]
@@ -1635,20 +1588,7 @@ mod tests {
 
     #[test]
     fn cut_off_help_in_full_screen_does_not_point_to_full_screen() {
-        let session = std::sync::Arc::new(SessionContext::new(
-            DEFAULT_HOMESERVER.into(),
-            DEFAULT_USER_ID.into(),
-            SecretString::new(String::new()),
-            false,
-            false,
-        ));
-        let mut app = App::new_without_threads(
-            session,
-            false,
-            None,
-            PlatformFilter::All,
-            crate::app::DEFAULT_INLINE_LINES,
-        );
+        let mut app = test_app(false);
         app.help = Some(
             crate::app::DIRECT_HELP
                 .iter()
@@ -1673,20 +1613,7 @@ mod tests {
 
     #[test]
     fn ctrl_j_and_alt_enter_both_start_a_new_line() {
-        let session = std::sync::Arc::new(SessionContext::new(
-            DEFAULT_HOMESERVER.into(),
-            DEFAULT_USER_ID.into(),
-            SecretString::new(String::new()),
-            false,
-            false,
-        ));
-        let mut app = App::new_without_threads(
-            session,
-            true,
-            None,
-            PlatformFilter::All,
-            crate::app::DEFAULT_INLINE_LINES,
-        );
+        let mut app = test_app(true);
         app.input = "ab".into();
         app.cursor_byte = 2;
         let ctrl_j = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL);
@@ -1735,12 +1662,12 @@ mod tests {
     }
 
     #[test]
-    fn direct_mode_drops_the_platform_tag_that_matrix_mode_needs() {
+    fn one_platform_drops_the_platform_tag() {
         use crate::app::DEFAULT_INLINE_LINES;
         use crate::direct::Direct;
-        use crate::matrix::Room;
+        use crate::view::Room;
         use ratatui::backend::TestBackend;
-        use std::sync::{mpsc, Arc};
+        use std::sync::mpsc;
 
         let screen = |app: &mut App| {
             app.rooms = vec![Room {
@@ -1755,46 +1682,25 @@ mod tests {
             let buf = term.backend().buffer().clone();
             buf.content.iter().map(|c| c.symbol()).collect::<String>()
         };
-        let matrix_session = Arc::new(SessionContext::new(
-            DEFAULT_HOMESERVER.into(),
-            DEFAULT_USER_ID.into(),
-            SecretString::new(String::new()),
-            false,
-            false,
-        ));
-        let mut matrix = App::new_without_threads(
-            matrix_session,
-            false,
-            None,
-            PlatformFilter::All,
-            DEFAULT_INLINE_LINES,
-        );
-        assert!(screen(&mut matrix).contains("[M] Team"));
-
-        let direct_session = Arc::new(SessionContext::new(
-            "direct:".into(),
-            "100".into(),
-            SecretString::new(String::new()),
-            false,
-            false,
-        ));
         let (_tx, rx) = mpsc::channel();
-        let mut direct = App::new_direct(
-            direct_session,
+        let mut direct = App::new(
             false,
             None,
             PlatformFilter::All,
             DEFAULT_INLINE_LINES,
-            Direct::with(None, rx),
+            crate::app::Connectors {
+                list: vec![(Platform::Messenger, Direct::with(None, rx))],
+            },
+            Vec::new(),
         );
         let shown = screen(&mut direct);
         assert!(shown.contains("Team") && !shown.contains("[M]"), "{shown}");
-        assert!(!shown.contains("i●") && !shown.contains("Z●"), "{shown}");
+        assert!(shown.contains("M●") && !shown.contains("D●"), "{shown}");
         assert!(!shown.contains("^T"), "{shown}");
         direct.cycle_platform_filter();
-        direct.set_platform_filter(PlatformFilter::Zalo);
+        direct.set_platform_filter(PlatformFilter::Discord);
         assert_eq!(direct.platform_filter, PlatformFilter::All);
-        assert_eq!(direct.status, "Direct mode has Messenger chats only");
+        assert_eq!(direct.status, "Only Messenger chats are here");
 
         direct.unread.insert("333".into(), 2);
         let mut term = Terminal::new(TestBackend::new(60, 1)).unwrap();
@@ -1884,50 +1790,7 @@ mod tests {
     }
 
     #[test]
-    fn hides_download_hints_in_work_client_mode() {
-        let session = SessionContext::new(
-            DEFAULT_HOMESERVER.into(),
-            DEFAULT_USER_ID.into(),
-            SecretString::new("syt_test".into()),
-            true,
-            true,
-        );
-        let evs = vec![
-            MsgEvent {
-                sender: "@alice:localhost".into(),
-                ts_ms: 1_700_000_000_000,
-                msgtype: "m.image".into(),
-                body: "photo.jpg".into(),
-                url: Some("mxc://localhost/abc".into()),
-            },
-            MsgEvent {
-                sender: "@alice:localhost".into(),
-                ts_ms: 1_700_000_001_000,
-                msgtype: "m.file".into(),
-                body: "doc.pdf".into(),
-                url: Some("mxc://localhost/def".into()),
-            },
-        ];
-        let rendered: String =
-            build_message_lines(&evs, &HashMap::new(), &HashMap::new(), &session)
-                .into_iter()
-                .map(|l| l.to_string())
-                .collect::<Vec<_>>()
-                .join("\n");
-        assert!(rendered.contains("zero-disk: view/save disabled"));
-        assert!(rendered.contains("zero-disk: save disabled"));
-        assert!(!rendered.contains("/o open"));
-    }
-
-    #[test]
     fn direct_mode_numbers_attachments_the_way_open_and_save_count_them() {
-        let session = SessionContext::new(
-            "direct:".into(),
-            "100".into(),
-            SecretString::new(String::new()),
-            false,
-            false,
-        );
         let ev = |ts: i64, msgtype: &str, body: &str| MsgEvent {
             sender: "200".into(),
             ts_ms: 1_700_000_000_000 + ts,
@@ -1941,11 +1804,10 @@ mod tests {
             ev(2, "m.image", "photo.jpg"),
             ev(3, "m.video", "clip.mp4"),
         ];
-        let rendered: Vec<String> =
-            build_message_lines(&evs, &HashMap::new(), &HashMap::new(), &session)
-                .into_iter()
-                .map(|l| l.to_string())
-                .collect();
+        let rendered: Vec<String> = build_message_lines(&evs, &HashMap::new(), &HashMap::new())
+            .into_iter()
+            .map(|l| l.to_string())
+            .collect();
         let line = |what: &str| {
             rendered
                 .iter()

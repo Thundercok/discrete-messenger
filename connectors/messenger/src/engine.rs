@@ -465,7 +465,7 @@ impl Engine {
                         Some(fail("empty message"))
                     }
                     _ if self.closed => Some(fail(
-                        "signed out of Messenger: sign in again, then restart AIO",
+                        "signed out of Messenger: sign in again, then restart discrete-messenger",
                     )),
                     _ if !self.connected => Some(fail(NOT_CONNECTED_SEND)),
                     _ if self.sending_too_fast(now) => Some(fail(SENDING_TOO_FAST)),
@@ -551,7 +551,9 @@ impl Engine {
             (Some(t), _) if t.encrypted(&self.dir) => {
                 Some("end-to-end encrypted chat: this connector cannot change its settings")
             }
-            _ if self.closed => Some("signed out of Messenger: sign in again, then restart AIO"),
+            _ if self.closed => {
+                Some("signed out of Messenger: sign in again, then restart discrete-messenger")
+            }
             _ if !self.connected => Some(NOT_CONNECTED_ACTION),
             _ => None,
         };
@@ -725,7 +727,9 @@ impl Engine {
             {
                 Some("only your own messages can be changed")
             }
-            _ if self.closed => Some("signed out of Messenger: sign in again, then restart AIO"),
+            _ if self.closed => {
+                Some("signed out of Messenger: sign in again, then restart discrete-messenger")
+            }
             _ if !self.connected => Some(NOT_CONNECTED_ACTION),
             _ => None,
         };

@@ -5,7 +5,6 @@
 
 # Python
 .venv/
-synapse-venv/
 __pycache__/
 *.py[cod]
 
@@ -13,27 +12,13 @@ __pycache__/
 tui/target/
 connectors/*/target/
 
-# Bridge binaries, runtime data, logs & secrets
-bridge/bin/
-bridge/imessage-src/
-bridge/imessage/
-bridge/synapse/data/
-bridge/synapse/homeserver.yaml
-bridge/synapse/*.key
-bridge/meta/config.yaml
-bridge/meta/registration.yaml
-bridge/meta/logs/
-bridge/zalo/config.yaml
-bridge/zalo/registration.yaml
-bridge/zalo/state/
-bridge/zalo/logs/
-bridge/zalo/mautrix-zalo
-bridge/zalo/sidecar/node_modules/
-bridge/iamb-config/
+# Runtime data, logs & secrets
 *.db
 *.db-*
 *.db.bak
 *.log
 *.log.*
 *.pid
-bridge/meta/login_room_id
+
+# Research data kept out of git (state-centric-reasoning)
+archive/state-centric-reasoning/data/

@@ -1,17 +1,17 @@
-# AIO's Messenger connector. A separate program, licensed AGPL-3.0-only because it links
-# messenger-client (AGPL-3.0-only, ported from mautrix-meta). AIO core does not link it: the
+# discrete-messenger's Messenger connector. A separate program, licensed AGPL-3.0-only because it
+# links messenger-client (AGPL-3.0-only, ported from mautrix-meta). The TUI does not link it: the
 # two talk over stdin/stdout (see tui/src/connector.rs and docs/connector-protocol.md).
 [package]
-name = "aio-messenger-connector"
+name = "dm-messenger-connector"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
 publish = false
-description = "Messenger connector process for AIO Messenger"
+description = "Messenger connector process for discrete-messenger"
 
 [[bin]]
-name = "aio-messenger-connector"
+name = "dm-messenger-connector"
 path = "src/main.rs"
 
 # Not a member of any other workspace.

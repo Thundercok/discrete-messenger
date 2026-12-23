@@ -1,8 +1,8 @@
-# aio-messenger-connector
+# dm-messenger-connector
 
-The Messenger connector for AIO's direct mode (`./aio-messenger --direct`). It is a separate
-program: AIO starts it and talks to it over stdin/stdout with the
-[AIO connector protocol](../../docs/connector-protocol.md). No Matrix, Synapse, `mautrix-meta`
+The Messenger connector for discrete-messenger (`./discrete-messenger`). It is a separate
+program: the TUI starts it and talks to it over stdin/stdout with the
+[connector protocol](../../docs/connector-protocol.md). No Matrix, Synapse, `mautrix-meta`
 or Matrix token is involved.
 
 ## License
@@ -11,7 +11,7 @@ or Matrix token is involved.
 license. That was the owner's choice (option B in
 [ARCHITECTURE-v2](../../docs/ARCHITECTURE-v2.md#3-licensing)): the connector links
 `messenger-client` from [rgryta/messenger-sync](https://github.com/rgryta/messenger-sync)
-(AGPL-3.0-only), so the connector is AGPL; the AIO core and TUI only talk to it over a pipe and
+(AGPL-3.0-only), so the connector is AGPL; the discrete-messenger core and TUI only talk to it over a pipe and
 link none of its code. If you give someone a build of this connector, you must also offer them
 its source. This is not legal advice.
 
@@ -35,29 +35,30 @@ Rust 1.100 (`rust-toolchain.toml`). The protocol crate is fetched with git:
 CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --release
 ```
 
-`./aio-messenger --direct` (and `login`, `doctor`, …) runs this build every time, so after
+`./discrete-messenger` (and `login`, `doctor`, …) runs this build every time, so after
 pulling changes the next start picks them up; a build with nothing to do takes a moment.
 
 ## Sign in
 
 ```sh
-./aio-messenger --direct login            # first time
-./aio-messenger --direct login --replace  # after Messenger signed the session out
-./aio-messenger --direct check            # is the saved session still signed in?
+./discrete-messenger login            # first time
+./discrete-messenger login --replace  # after Messenger signed the session out
+./discrete-messenger check            # is the saved session still signed in?
 ```
 
-`login` opens Google Chrome (or `$AIO_CHROME`) on messenger.com with its own profile under
-`$XDG_DATA_HOME/aio/messenger/chrome-profile`. You sign in yourself, including any two-factor
+`login` opens Google Chrome (or `$DM_CHROME`) on messenger.com with its own profile under
+`$XDG_DATA_HOME/discrete-messenger/messenger/chrome-profile`. You sign in yourself, including any two-factor
 step or security check; nothing is typed or clicked for you. When the browser holds a signed-in
 session, the command reads the cookies over Chrome's DevTools protocol, saves them and prints
-only the account id and the file path. It gives up after `$AIO_LOGIN_TIMEOUT` seconds (300).
+only the account id and the file path. It gives up after `$DM_LOGIN_TIMEOUT` seconds (300).
 
 It never asks for a password or for cookies in the terminal, and takes no secret as an argument.
 
 ## Session storage
 
-- File: `$AIO_MESSENGER_SESSION`, else `$XDG_CONFIG_HOME/aio/messenger/session.json`, else
-  `~/.config/aio/messenger/session.json`. `aio-messenger-connector path` prints it.
+- File: `$DM_MESSENGER_SESSION`, else `$XDG_CONFIG_HOME/discrete-messenger/messenger/session.json`,
+  else `~/.config/discrete-messenger/messenger/session.json`. `dm-messenger-connector path` prints
+  it. The older `AIO_*` names of these settings still work.
 - Written atomically: a temporary file created with mode `0600`, fsynced, renamed, and the
   directory (mode `0700`) fsynced.
 - `login` refuses to replace an existing session without `--replace`.
@@ -90,10 +91,10 @@ End-to-end encryption is the main limit. Since Meta moved 1:1 chats to end-to-en
 the web gateway this connector uses silently drops plaintext sends to them and returns no
 history for them. The connector does not try to get around that encryption. messenger-cli
 handles those chats by driving a real Chrome page; that is not ported here. Until something
-is, **direct mode is useful for group chats only**.
+is, **the connector is useful for group chats only**.
 
 The connector keeps one gateway connection open, follows the sync stream, pings it and
-reconnects with backoff (1, 2, 4 … 60 s) while still answering AIO. `load_conversations`
+reconnects with backoff (1, 2, 4 … 60 s) while still answering the TUI. `load_conversations`
 answers from what that connection has learned; it does not fetch the snapshot again.
 
 ## Protocol fragility
@@ -105,15 +106,15 @@ may be challenged or limited by Meta.
 
 ## Troubleshooting
 
-- The connector's stderr goes to `$AIO_CONNECTOR_LOG`, else
-  `$XDG_STATE_HOME/aio/messenger-connector.log`, else
-  `~/.local/state/aio/messenger-connector.log` (mode `0600`). It holds timings and errors, never
+- The connector's stderr goes to `$DM_CONNECTOR_LOG`, else
+  `$XDG_STATE_HOME/discrete-messenger/messenger-connector.log`, else
+  `~/.local/state/discrete-messenger/messenger-connector.log` (mode `0600`). It holds timings and errors, never
   cookies or message text.
-- "needs you to sign in": run `./aio-messenger --direct login --replace`.
+- "needs you to sign in": run `./discrete-messenger login --replace`.
 - "Messenger wants a security check confirmed": open messenger.com in your usual browser,
-  finish the check there, then start AIO again.
+  finish the check there, then start discrete-messenger again.
 - "… is readable by other users": run the `chmod 600` the message gives.
-- `./aio-messenger --direct doctor` reports the toolchain, the browser for `login`, the
+- `./discrete-messenger doctor` reports the toolchain, the browser for `login`, the
   session, a sign-in check and the log's last errors, without secrets.
 - In the TUI, `/status` shows the connection state, whether the chat list arrived, the log
   file and the measured timings.
