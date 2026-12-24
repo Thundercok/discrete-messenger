@@ -85,7 +85,7 @@ impl Capabilities {
         send_text: false,
         send_attachment: false,
         react: false,
-        full_history: true,
+        full_history: false,
         open_marks_read: false,
     };
 }
@@ -162,6 +162,9 @@ pub enum ConnectorEvent {
     Status {
         account: AccountId,
         status: ConnectionStatus,
+        /// With `Connected`: what is still off on this account (such as encrypted chats), in
+        /// the connector's words. `None` when all is up.
+        note: Option<String>,
     },
     Conversations {
         account: AccountId,
@@ -273,6 +276,11 @@ pub enum Command {
     Mute {
         conversation: ConversationId,
         until_ms: i64,
+    },
+    /// This account started or stopped typing; nothing comes back.
+    Typing {
+        conversation: ConversationId,
+        typing: bool,
     },
 }
 
@@ -892,7 +900,9 @@ impl Store {
 
     fn apply_inner(&mut self, event: ConnectorEvent, now: Instant) -> Vec<Change> {
         match event {
-            ConnectorEvent::Status { account, status } => {
+            ConnectorEvent::Status {
+                account, status, ..
+            } => {
                 let Some(acc) = self.accounts.get_mut(&account) else {
                     return vec![];
                 };
@@ -1405,6 +1415,7 @@ mod tests {
                         attempt,
                         detail: None,
                     },
+                    note: None,
                 },
                 t0,
             );
@@ -1413,6 +1424,7 @@ mod tests {
             ConnectorEvent::Status {
                 account: acc(),
                 status: ConnectionStatus::Connected,
+                note: None,
             },
             t0,
         );

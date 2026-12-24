@@ -65,7 +65,7 @@ impl App {
         };
         if pending(self) > 0 {
             eprintln!(
-                "discrete-messenger-tui: waiting for {} to confirm what you sent…",
+                "discreet-messenger-tui: waiting for {} to confirm what you sent…",
                 platform_names(&waiting_on(self))
             );
         }

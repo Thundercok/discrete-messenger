@@ -250,6 +250,56 @@ pub fn react_task(thread_key: i64, message: &str, actor: i64, emoji: &str, now_m
     })
 }
 
+/// Which link serves a command.
+#[derive(Debug, PartialEq)]
+pub enum Route {
+    LightSpeed,
+    E2ee,
+}
+
+/// Chat commands on an encrypted chat go to the E2EE link; everything else (mute included,
+/// which is account state, not a message) stays on LightSpeed.
+/// Whether one more send now would pass `SEND_LIMITS`, given when recent sends went out.
+pub(crate) fn too_fast(recent: &VecDeque<Instant>, now: Instant) -> bool {
+    SEND_LIMITS.iter().any(|&(most, window)| {
+        recent
+            .iter()
+            .filter(|&&at| now.saturating_duration_since(at) < window)
+            .count()
+            >= most
+    })
+}
+
+/// Records a send for `too_fast`, forgetting those older than every window.
+pub(crate) fn note_send(recent: &mut VecDeque<Instant>, now: Instant) {
+    let longest = SEND_LIMITS.iter().map(|l| l.1).max().unwrap_or_default();
+    while recent
+        .front()
+        .is_some_and(|&at| now.saturating_duration_since(at) >= longest)
+    {
+        recent.pop_front();
+    }
+    recent.push_back(now);
+}
+
+pub fn route(cmd: &WireCommand, dir: &Directory) -> Route {
+    let conversation = match cmd {
+        WireCommand::LoadHistory { conversation, .. }
+        | WireCommand::Send { conversation, .. }
+        | WireCommand::React { conversation, .. }
+        | WireCommand::Edit { conversation, .. }
+        | WireCommand::Unsend { conversation, .. }
+        | WireCommand::DeleteForMe { conversation, .. }
+        | WireCommand::MarkRead { conversation, .. }
+        | WireCommand::Typing { conversation, .. } => conversation,
+        _ => return Route::LightSpeed,
+    };
+    match dir.threads.get(conversation) {
+        Some(t) if t.encrypted(dir) => Route::E2ee,
+        _ => Route::LightSpeed,
+    }
+}
+
 impl Engine {
     pub fn new(me: String) -> Self {
         Self {
@@ -274,13 +324,7 @@ impl Engine {
     }
 
     fn sending_too_fast(&self, now: Instant) -> bool {
-        SEND_LIMITS.iter().any(|&(most, window)| {
-            self.recent_sends
-                .iter()
-                .filter(|&&at| now.saturating_duration_since(at) < window)
-                .count()
-                >= most
-        })
+        too_fast(&self.recent_sends, now)
     }
 
     /// No connection will come any more (signed out, checkpoint): answer from what is known.
@@ -465,7 +509,7 @@ impl Engine {
                         Some(fail("empty message"))
                     }
                     _ if self.closed => Some(fail(
-                        "signed out of Messenger: sign in again, then restart discrete-messenger",
+                        "signed out of Messenger: sign in again, then restart discreet-messenger",
                     )),
                     _ if !self.connected => Some(fail(NOT_CONNECTED_SEND)),
                     _ if self.sending_too_fast(now) => Some(fail(SENDING_TOO_FAST)),
@@ -538,7 +582,8 @@ impl Engine {
                 conversation,
                 until_ms,
             } => self.mute(conversation, until_ms, now, &mut out),
-            WireCommand::Shutdown => {}
+            // Typing is only sent in encrypted chats (`route`).
+            WireCommand::Typing { .. } | WireCommand::Shutdown => {}
         }
         out
     }
@@ -552,7 +597,7 @@ impl Engine {
                 Some("end-to-end encrypted chat: this connector cannot change its settings")
             }
             _ if self.closed => {
-                Some("signed out of Messenger: sign in again, then restart discrete-messenger")
+                Some("signed out of Messenger: sign in again, then restart discreet-messenger")
             }
             _ if !self.connected => Some(NOT_CONNECTED_ACTION),
             _ => None,
@@ -728,7 +773,7 @@ impl Engine {
                 Some("only your own messages can be changed")
             }
             _ if self.closed => {
-                Some("signed out of Messenger: sign in again, then restart discrete-messenger")
+                Some("signed out of Messenger: sign in again, then restart discreet-messenger")
             }
             _ if !self.connected => Some(NOT_CONNECTED_ACTION),
             _ => None,
@@ -970,6 +1015,43 @@ mod tests {
         let now = Instant::now();
         e.on_connected(now, TS);
         (e, now)
+    }
+
+    #[test]
+    fn encrypted_chat_commands_route_to_the_link_others_to_lightspeed() {
+        let (e, _) = engine();
+        let send = |c: &str| WireCommand::Send {
+            conversation: c.into(),
+            local: 1,
+            content: crate::wire::WireContent::Text { text: "x".into() },
+            reply_to: None,
+            mentions: vec![],
+        };
+        let react = |c: &str| WireCommand::React {
+            conversation: c.into(),
+            message: "m".into(),
+            emoji: "👍".into(),
+        };
+        let history = |c: &str| WireCommand::LoadHistory {
+            conversation: c.into(),
+            before_ms: None,
+            limit: 20,
+        };
+        for cmd in [send("111"), react("111"), history("111")] {
+            assert_eq!(route(&cmd, &e.dir), Route::E2ee, "{cmd:?}");
+        }
+        for cmd in [
+            send("222"),
+            react("222"),
+            history("222"),
+            WireCommand::Mute {
+                conversation: "111".into(),
+                until_ms: -1,
+            },
+            WireCommand::LoadConversations,
+        ] {
+            assert_eq!(route(&cmd, &e.dir), Route::LightSpeed, "{cmd:?}");
+        }
     }
 
     fn sync(calls: Vec<Value>) -> Event {

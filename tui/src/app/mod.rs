@@ -60,7 +60,9 @@ pub const DIRECT_HELP: [&str; 11] = [
 pub const MAX_INLINE_LINES: u16 = 24;
 
 /// Shown when an end-to-end encrypted chat is opened; cleared when another chat is.
-const E2EE_STATUS: &str = "End-to-end encrypted: read-only, may look empty";
+/// Opening an encrypted chat whose history the connector cannot fetch: what came before this
+/// app's device is only on the phone.
+const E2EE_STATUS: &str = "🔒 Earlier messages are in the Messenger app.";
 const TYPED_QUIT_HINT: &str = "Text is typed: ^C clears it, then ^D quits";
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -303,20 +305,24 @@ impl App {
         if matches!(self.link(p), LinkState::LoggedOut(_)) {
             return Some(match p {
                 Platform::Messenger => {
-                    "signed out: quit, then ./discrete-messenger login --replace".into()
+                    "signed out: quit, then ./discreet-messenger login --replace".into()
                 }
                 _ => format!(
-                    "signed out of {}: quit, then ./discrete-messenger login {} --replace",
+                    "signed out of {}: quit, then ./discreet-messenger login {} --replace",
                     p.label(),
                     p.name()
                 ),
             });
         }
         let (d, id) = self.connectors.route_ref(&room.id)?;
-        d.store
+        let read_only = d
+            .store
             .conversation(&id)
-            .is_some_and(|c| c.end_to_end_encrypted)
-            .then(|| format!("🔒 read-only here: reply in the {} app", p.label()))
+            .is_some_and(|c| !c.capabilities.send_text);
+        read_only.then(|| match &d.notice {
+            Some(n) => format!("🔒 {n}"),
+            None => format!("🔒 read-only here: reply in the {} app", p.label()),
+        })
     }
 
     /// Platforms whose chats can be on the list: those with a connector.

@@ -253,6 +253,12 @@ pub enum WireCommand {
         conversation: String,
         until_ms: i64,
     },
+    /// This account started (`true`) or stopped typing in the conversation. Best effort:
+    /// nothing comes back; ignored outside encrypted chats that can be sent to.
+    Typing {
+        conversation: String,
+        typing: bool,
+    },
     Shutdown,
 }
 
@@ -281,7 +287,7 @@ pub fn encode(event: &WireEvent) -> String {
 
 /// One command line. The error never quotes the line, which may hold message text.
 /// The `cmd` names of [`WireCommand`], as `hello` lists them.
-pub const COMMANDS: [&str; 11] = [
+pub const COMMANDS: [&str; 12] = [
     "load_conversations",
     "load_history",
     "send",
@@ -292,6 +298,7 @@ pub const COMMANDS: [&str; 11] = [
     "delete_for_me",
     "mark_read",
     "mute",
+    "typing",
     "shutdown",
 ];
 
@@ -311,6 +318,7 @@ impl WireCommand {
             Self::DeleteForMe { .. } => "delete_for_me",
             Self::MarkRead { .. } => "mark_read",
             Self::Mute { .. } => "mute",
+            Self::Typing { .. } => "typing",
             Self::Shutdown => "shutdown",
         }
     }
@@ -386,6 +394,10 @@ mod tests {
             WireCommand::Mute {
                 conversation: c(),
                 until_ms: 0,
+            },
+            WireCommand::Typing {
+                conversation: c(),
+                typing: true,
             },
             WireCommand::Shutdown,
         ];
@@ -655,6 +667,11 @@ pub mod sample {
                 message: "mid.4".into(),
                 action: "edit".into(),
                 error: "Messenger did not confirm it in time; it may still apply".into(),
+            },
+            WireEvent::Status {
+                status: WireStatus::Connected,
+                attempt: 0,
+                detail: Some("encrypted chats reconnecting…".into()),
             },
         ]
     }

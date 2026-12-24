@@ -201,7 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             showFatal("Missing app resources.")
             return
         }
-        let tuiBin = resURL.appendingPathComponent("discrete-messenger-tui").path
+        let tuiBin = resURL.appendingPathComponent("discreet-messenger-tui").path
         let connBin = resURL.appendingPathComponent("dm-messenger-connector").path
         let webRoot = resURL.appendingPathComponent("web").path
 
@@ -226,10 +226,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             let fm = FileManager.default
             let home = fm.homeDirectoryForCurrentUser.path
             let xdg = env["XDG_CONFIG_HOME"] ?? "\(home)/.config"
-            let newSession = "\(xdg)/discrete-messenger/messenger/session.json"
+            let newSession = "\(xdg)/discreet-messenger/messenger/session.json"
+            let prevSession = "\(xdg)/discrete-messenger/messenger/session.json"
             let oldSession = "\(xdg)/aio/messenger/session.json"
-            if !fm.fileExists(atPath: newSession) && fm.fileExists(atPath: oldSession) {
-                env["DM_MESSENGER_SESSION"] = oldSession
+            if !fm.fileExists(atPath: newSession) {
+                if fm.fileExists(atPath: prevSession) {
+                    env["DM_MESSENGER_SESSION"] = prevSession
+                } else if fm.fileExists(atPath: oldSession) {
+                    env["DM_MESSENGER_SESSION"] = oldSession
+                }
             }
         }
         proc.environment = env

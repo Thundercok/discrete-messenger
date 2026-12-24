@@ -7,7 +7,7 @@ SELF="$0"
 if [[ "$SELF" == */* && "$(whence -p -- "${SELF:t}" 2>/dev/null)" == "$SELF" ]]; then
   SELF="${SELF:t}"
 fi
-TUI_BIN="$ROOT/tui/target/release/discrete-messenger-tui"
+TUI_BIN="$ROOT/tui/target/release/discreet-messenger-tui"
 
 # Rebuild whenever cargo is present: cargo's incremental check is near-free when the binary is
 # current, and a binary left over from an older checkout may lack newer flags (e.g. --direct).
@@ -16,7 +16,7 @@ ensure_built() {
   local bin="$1" manifest="$2"
   if command -v cargo >/dev/null 2>&1; then
     if [[ ! -x "$bin" ]]; then
-      echo "discrete-messenger: building ${bin:t} (the first build can take several minutes)..." >&2
+      echo "discreet-messenger: building ${bin:t} (the first build can take several minutes)..." >&2
     fi
     # Build from the crate's directory so rustup applies its rust-toolchain.toml; with
     # --manifest-path alone rustup picks the toolchain from the caller's directory.
@@ -24,7 +24,7 @@ ensure_built() {
     # be left above the docked TUI on every start. A failed build still fails (pipefail).
     (cd "${manifest:h}" && cargo build --release 2>&1) | sed '/^ *Finished /d' >&2
   elif [[ ! -x "$bin" ]]; then
-    echo "discrete-messenger: Rust's cargo is needed to build ${bin:t}; install it from https://rustup.rs" >&2
+    echo "discreet-messenger: Rust's cargo is needed to build ${bin:t}; install it from https://rustup.rs" >&2
     exit 1
   fi
 }
@@ -38,7 +38,7 @@ check_connector_rust() {
   v=${${(s: :)$(rustc --version 2>/dev/null)}[2]:-}
   minor=${${(s:.:)v}[2]:-0}
   if [[ "${${(s:.:)v}[1]:-0}" == 1 && "$minor" == <-> ]] && (( minor < 100 )); then
-    echo "discrete-messenger: the Messenger connector needs Rust 1.100 or newer; rustc here is $v." >&2
+    echo "discreet-messenger: the Messenger connector needs Rust 1.100 or newer; rustc here is $v." >&2
     echo "  Upgrade Rust (or install rustup, which reads rust-toolchain.toml), then run again." >&2
     exit 1
   fi
@@ -51,11 +51,11 @@ setting() {
 }
 
 session_file() {
-  setting MESSENGER_SESSION "${XDG_CONFIG_HOME:-$HOME/.config}/discrete-messenger/messenger/session.json"
+  setting MESSENGER_SESSION "${XDG_CONFIG_HOME:-$HOME/.config}/discreet-messenger/messenger/session.json"
 }
 
 connector_log() {
-  setting CONNECTOR_LOG "${XDG_STATE_HOME:-$HOME/.local/state}/discrete-messenger/messenger-connector.log"
+  setting CONNECTOR_LOG "${XDG_STATE_HOME:-$HOME/.local/state}/discreet-messenger/messenger-connector.log"
 }
 
 # Before the rename, settings lived in .../aio. Move what the new folder does not have yet,
@@ -74,27 +74,30 @@ merge_into() {
 }
 
 migrate_old_dirs() {
-  local base old new v var
+  local base legacy old new v var
   for base in "${XDG_CONFIG_HOME:-$HOME/.config}" "${XDG_STATE_HOME:-$HOME/.local/state}" \
       "${XDG_DATA_HOME:-$HOME/.local/share}"; do
-    old="$base/aio" new="$base/discrete-messenger"
-    [[ -d "$old" ]] || continue
-    # A setting that names a file in the old folder would lose it if the folder moved.
-    for var in MESSENGER_SESSION PINS CONNECTOR_LOG; do
-      v=$(setting "$var" "")
-      if [[ "$v" == "$old"/* ]]; then
-        echo "discrete-messenger: left $old in place: the $var setting points into it; move that file under $new and change the setting" >&2
-        continue 2
+    new="$base/discreet-messenger"
+    for legacy in aio discrete-messenger; do
+      old="$base/$legacy"
+      [[ -d "$old" ]] || continue
+      # A setting that names a file in the old folder would lose it if the folder moved.
+      for var in MESSENGER_SESSION PINS CONNECTOR_LOG; do
+        v=$(setting "$var" "")
+        if [[ "$v" == "$old"/* ]]; then
+          echo "discreet-messenger: left $old in place: the $var setting points into it; move that file under $new and change the setting" >&2
+          continue 2
+        fi
+      done
+      if [[ ! -e "$new" ]]; then
+        mv -- "$old" "$new" && echo "discreet-messenger: moved your settings from $old to $new" >&2
+        continue
+      fi
+      merge_into "$old" "$new"
+      if [[ -e "$old" ]]; then
+        echo "discreet-messenger: $old still holds files that $new already has; once you have checked them: rm -r $old" >&2
       fi
     done
-    if [[ ! -e "$new" ]]; then
-      mv -- "$old" "$new" && echo "discrete-messenger: moved your settings from $old to $new" >&2
-      continue
-    fi
-    merge_into "$old" "$new"
-    if [[ -e "$old" ]]; then
-      echo "discrete-messenger: $old still holds files that $new already has; once you have checked them: rm -r $old" >&2
-    fi
   done
 }
 
@@ -169,10 +172,10 @@ web_stale() {
 build_web() {
   web_stale || return 0
   if ! command -v npm >/dev/null 2>&1; then
-    echo "discrete-messenger: web needs Node.js (npm) to build the web app" >&2
+    echo "discreet-messenger: web needs Node.js (npm) to build the web app" >&2
     exit 1
   fi
-  echo "discrete-messenger: building the web app..." >&2
+  echo "discreet-messenger: building the web app..." >&2
   (cd "$ROOT/web" && npm ci && npm run build) >&2 || exit 1
 }
 
@@ -185,7 +188,7 @@ run_web() {
   trap 'kill $pid 2>/dev/null || true' INT TERM HUP
   if ! IFS= read -r -t 30 -p url; then
     if (( SECONDS - start >= 30 )); then
-      echo "discrete-messenger: the web app did not start within 30 seconds" >&2
+      echo "discreet-messenger: the web app did not start within 30 seconds" >&2
       kill $pid 2>/dev/null || true
       wait $pid 2>/dev/null || true
       exit 1
@@ -217,7 +220,8 @@ usage: $SELF [command]
   $SELF -s [CHAT]           the same, full screen (-l 16: a taller dock, 6-24 lines)
   $SELF web [--port N]      the same in the browser (Ctrl+C stops)
   $SELF doctor              setup and sign-in report for bug reports (no secrets)
-  $SELF logout              delete the saved session
+  $SELF logout [--force]    remove the encrypted-chat device, then delete the session
+  $SELF setup-e2ee          set up encrypted chats (once; login offers it)
   login, logout, check and path take a platform first (default messenger; the only one yet)
   $SELF --help              this text; $SELF -- --help for the TUI's own options and keys
   $SELF --version           versions, for a bug report
@@ -231,7 +235,7 @@ EOF
 # Versions for a bug report, without building anything.
 print_versions() {
   local b
-  echo "discrete-messenger $(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo '(not a git checkout)')"
+  echo "discreet-messenger $(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo '(not a git checkout)')"
   for b in "$TUI_BIN" "$ROOT/connectors/messenger/target/release/dm-messenger-connector"; do
     if [[ -x "$b" ]]; then
       "$b" --version 2>/dev/null || echo "${b:t}: not runnable"
@@ -264,13 +268,13 @@ migrate_old_dirs
 # Platforms this launcher can sign in to and start. Discord is planned, not here yet.
 PLATFORMS=(messenger)
 not_yet() {
-  echo "discrete-messenger: $1 is not available yet (messenger only)" >&2
+  echo "discreet-messenger: $1 is not available yet (messenger only)" >&2
   exit 64
 }
 # `--only P`: start only P's connector.
 ONLY=""
 if [[ "${1:-}" == --only ]]; then
-  [[ -n "${2:-}" ]] || { echo "discrete-messenger: --only needs a platform (messenger)" >&2; exit 64; }
+  [[ -n "${2:-}" ]] || { echo "discreet-messenger: --only needs a platform (messenger)" >&2; exit 64; }
   (( ${PLATFORMS[(Ie)$2]} )) || not_yet "$2"
   ONLY="$2"
   shift 2
@@ -300,7 +304,7 @@ case "${1:-}" in
     ensure_built "$TUI_BIN" "$ROOT/tui/Cargo.toml"
     exec "$CONNECTOR_BIN" "$@"
     ;;
-  check|path|logout|browser)
+  check|path|logout|browser|setup-e2ee)
     exec "$CONNECTOR_BIN" "$@"
     ;;
   doctor)
@@ -323,7 +327,7 @@ if [[ ( -f "$(session_file)" || "$web" -eq 1 ) && ( -z "$ONLY" || "$ONLY" == mes
 fi
 # Without a saved session the TUI could only show a sign-in error, so say what to do here.
 if (( ! web )) && (( ! ${#connectors} )) && (( ! ${@[(I)(-h|--help|-V|--version)]} )); then
-  echo "discrete-messenger: no Messenger session yet. Sign in first:" >&2
+  echo "discreet-messenger: no Messenger session yet. Sign in first:" >&2
   echo "  $SELF login" >&2
   echo "(it opens a Chrome window; the session is saved to $(session_file))" >&2
   exit 1

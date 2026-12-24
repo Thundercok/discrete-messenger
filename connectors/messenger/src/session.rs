@@ -40,7 +40,7 @@ impl std::fmt::Display for SessionError {
         match self {
             Self::Missing(p) => write!(
                 f,
-                "no saved session at {}: sign in with ./discrete-messenger login",
+                "no saved session at {}: sign in with ./discreet-messenger login",
                 p.display()
             ),
             Self::Exposed { path, mode } => write!(
@@ -52,12 +52,12 @@ impl std::fmt::Display for SessionError {
             Self::Unreadable(e) => write!(
                 f,
                 "the saved session cannot be read ({e}): sign in again with \
-                 ./discrete-messenger login --replace"
+                 ./discreet-messenger login --replace"
             ),
             Self::NotSignedIn => write!(
                 f,
                 "the saved cookies hold no signed-in account: sign in again with \
-                 ./discrete-messenger login --replace"
+                 ./discreet-messenger login --replace"
             ),
             Self::WouldReplace { path, same_account } => write!(
                 f,
@@ -68,7 +68,7 @@ impl std::fmt::Display for SessionError {
             Self::Write(e) => write!(f, "saving the session failed: {e}"),
             Self::InUse => write!(
                 f,
-                "another discrete-messenger is using this Messenger session"
+                "another discreet-messenger is using this Messenger session"
             ),
             Self::Lock(e) => write!(f, "locking the session failed: {e}"),
         }
@@ -83,8 +83,8 @@ pub struct Session {
     pub account: String,
 }
 
-/// `$DM_MESSENGER_SESSION`, else `$XDG_CONFIG_HOME/discrete-messenger/messenger/session.json`, else
-/// `~/.config/discrete-messenger/messenger/session.json`. The variable is a path, never a secret.
+/// `$DM_MESSENGER_SESSION`, else `$XDG_CONFIG_HOME/discreet-messenger/messenger/session.json`, else
+/// `~/.config/discreet-messenger/messenger/session.json`. The variable is a path, never a secret.
 pub fn default_path() -> Option<PathBuf> {
     if let Some(p) = crate::settings::var("MESSENGER_SESSION") {
         return Some(p.into());
@@ -92,7 +92,7 @@ pub fn default_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("discrete-messenger/messenger/session.json"))
+    Some(base.join("discreet-messenger/messenger/session.json"))
 }
 
 pub fn account_of(jar: &Jar) -> Option<String> {
@@ -277,7 +277,7 @@ mod tests {
         assert!(matches!(load(&path), Err(SessionError::Missing(_))));
         let said = load(&path).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(
-            said.ends_with("sign in with ./discrete-messenger login"),
+            said.ends_with("sign in with ./discreet-messenger login"),
             "{said}"
         );
 
@@ -303,7 +303,7 @@ mod tests {
         assert!(!err.contains("secret-value"));
         assert!(
             err.starts_with("the saved session cannot be read (not a cookie list at line 1)")
-                && err.ends_with("./discrete-messenger login --replace"),
+                && err.ends_with("./discreet-messenger login --replace"),
             "{err}"
         );
         fs::remove_dir_all(dir).unwrap();
@@ -335,7 +335,7 @@ mod tests {
         assert!(matches!(err, SessionError::InUse));
         assert_eq!(
             err.to_string(),
-            "another discrete-messenger is using this Messenger session"
+            "another discreet-messenger is using this Messenger session"
         );
         let mode = fs::metadata(dir.join("session.json.lock"))
             .unwrap()

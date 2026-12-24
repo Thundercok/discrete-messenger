@@ -19,7 +19,7 @@ use crate::direct::{self, AppError, AppEvent, Direct, SendResult, ME};
 use crate::platform::Platform;
 
 /// How a `Failed` status starts when another copy of the app holds the session.
-const LOCK_PREFIX: &str = "another discrete-messenger is using";
+const LOCK_PREFIX: &str = "another discreet-messenger is using";
 
 /// One connector's connection, as the browser is told it.
 #[derive(Clone, Debug, PartialEq)]
@@ -240,6 +240,10 @@ impl Bridge {
                 d.mark_read(id);
                 Ok(())
             }),
+            ClientMsg::Typing { chat, typing } => self.act(&chat, |d, id, _| {
+                d.sync_typing(typing.then_some(id), Instant::now());
+                Ok(())
+            }),
             ClientMsg::LoadOlder { chat } => self.act(&chat, |d, id, p| {
                 d.load_older(id)
                     .map(|_| ())
@@ -249,7 +253,14 @@ impl Bridge {
             ClientMsg::Pin { chat } => self.set_pin(chat, true),
             ClientMsg::Unpin { chat } => self.set_pin(chat, false),
             ClientMsg::Reconnect => self.reconnect(&mut out),
-            ClientMsg::Login => self.start_login(&mut out),
+            ClientMsg::Login => self.start_account_command(
+                &["login", "--replace"],
+                "Waiting for sign-in window",
+                &mut out,
+            ),
+            ClientMsg::SetupEncryption => {
+                self.start_account_command(&["setup-e2ee"], "Setting up encrypted chats", &mut out)
+            }
             ClientMsg::Logout => self.logout(&mut out),
         };
         if let Err(e) = res {
@@ -456,13 +467,24 @@ impl Bridge {
         }
     }
 
-    /// Launches `<connector> login --replace` in a background thread so Chrome can sign in
-    /// without blocking the WebSocket loop; `poll_login` restarts the connector on success.
-    fn start_login(&mut self, out: &mut Vec<ServerMsg>) -> Result<(), Refusal> {
+    /// Runs `<connector> <args>` (sign-in, or the encrypted-chat setup) in a background
+    /// thread with the connector stopped, so the session lock is free and the WebSocket loop
+    /// is not blocked; `poll_login` restarts the connector when it ends.
+    fn start_account_command(
+        &mut self,
+        args: &'static [&'static str],
+        waiting: &str,
+        out: &mut Vec<ServerMsg>,
+    ) -> Result<(), Refusal> {
+        let what = if args.first() == Some(&"login") {
+            "sign-in"
+        } else {
+            "the setup"
+        };
         if self.login_rx.is_some() {
             return Err(refuse(
                 Code::Refused,
-                "sign-in is already open".into(),
+                "sign-in or setup is already running".into(),
                 None,
             ));
         }
@@ -472,11 +494,10 @@ impl Bridge {
         let Some(program) = d.program().map(str::to_owned) else {
             return Err(refuse(
                 Code::Refused,
-                "cannot run sign-in for this connector".into(),
+                format!("cannot run {what} for this connector"),
                 None,
             ));
         };
-        // Stop the running connector first so the session lock is free while login saves.
         d.stop();
         self.held.insert(Platform::Messenger);
         self.set_link(
@@ -484,7 +505,7 @@ impl Bridge {
             Link {
                 conn: Conn::Connecting,
                 code: None,
-                text: Some("Waiting for sign-in window".into()),
+                text: Some(waiting.into()),
             },
             out,
         );
@@ -492,7 +513,7 @@ impl Bridge {
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
             let mut child = match Command::new(&program)
-                .args(["login", "--replace"])
+                .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
@@ -501,7 +522,7 @@ impl Bridge {
                 Ok(c) => c,
                 Err(e) => {
                     let _ = tx.send(LoginEvent::Done(Err(format!(
-                        "could not start sign-in: {e}"
+                        "could not start {what}: {e}"
                     ))));
                     return;
                 }
@@ -518,8 +539,8 @@ impl Bridge {
             }
             let outcome = match child.wait() {
                 Ok(status) if status.success() => Ok(()),
-                Ok(_) => Err(last_line.unwrap_or_else(|| "sign-in did not complete".into())),
-                Err(e) => Err(format!("sign-in failed: {e}")),
+                Ok(_) => Err(last_line.unwrap_or_else(|| format!("{what} did not complete"))),
+                Err(e) => Err(format!("{what} failed: {e}")),
             };
             let _ = tx.send(LoginEvent::Done(outcome));
         });
@@ -527,7 +548,9 @@ impl Bridge {
         Ok(())
     }
 
-    /// Stops the connector, deletes the saved session, and clears cached chats.
+    /// Stops the connector and runs its `logout`, which removes the encrypted-chat device
+    /// first. When that fails the connector starts again with the chats kept, and the error
+    /// is shown; otherwise the cached chats are cleared and the account is signed out.
     fn logout(&mut self, out: &mut Vec<ServerMsg>) -> Result<(), Refusal> {
         if self.login_rx.is_some() {
             return Err(refuse(
@@ -540,9 +563,26 @@ impl Bridge {
             return Err(refuse(Code::Refused, NO_CONNECTOR.into(), None));
         };
         let program = d.program().map(str::to_owned);
-        d.reset_for_logout();
         if let Some(program) = program {
-            let _ = Command::new(&program).arg("logout").output();
+            d.stop();
+            let failed = match Command::new(&program).arg("logout").output() {
+                Ok(o) if o.status.success() => None,
+                Ok(o) => Some(
+                    String::from_utf8_lossy(&o.stderr)
+                        .lines()
+                        .map(str::trim)
+                        .rfind(|l| !l.is_empty())
+                        .map_or_else(|| "sign-out did not complete".to_owned(), str::to_owned),
+                ),
+                Err(e) => Some(format!("sign-out failed: {e}")),
+            };
+            if let Some(why) = failed {
+                let _ = self.reconnect(out);
+                return Err(refuse(Code::ActionFailed, why, None));
+            }
+        }
+        if let Some(d) = self.connectors.get_mut(Platform::Messenger) {
+            d.reset_for_logout();
         }
         self.open = None;
         self.typing.clear();
@@ -629,7 +669,11 @@ impl Bridge {
         let link = match s {
             ConnectionStatus::Connected => {
                 self.held.remove(&p);
-                Link::plain(Conn::Connected)
+                Link {
+                    conn: Conn::Connected,
+                    code: None,
+                    text: self.connectors.get_mut(p).and_then(|d| d.notice.clone()),
+                }
             }
             ConnectionStatus::Connecting => Link::plain(Conn::Connecting),
             ConnectionStatus::Reconnecting { detail, .. } => Link {
@@ -717,9 +761,8 @@ impl Bridge {
             unread: c.unread_count,
             muted_until_ms: c.muted_until_ms,
             e2ee: c.end_to_end_encrypted,
-            // As the core decides: text only where the connector allows it, never in an
-            // end-to-end encrypted chat.
-            can_send: c.capabilities.send_text && !c.end_to_end_encrypted,
+            // As the core decides: text only where the connector allows it.
+            can_send: c.capabilities.send_text,
         }
     }
 
@@ -851,7 +894,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const CAPS: &str = r#"{"send_text":true,"send_attachment":false,"react":true,"full_history":true,"open_marks_read":true}"#;
-    const LOCK: &str = "another discrete-messenger is using this Messenger session";
+    const LOCK: &str = "another discreet-messenger is using this Messenger session";
 
     /// Two chats: "1" with Lan, and the group "2". Opening "1" loads Lan's "chào" and my
     /// "của tôi", and shows Lan typing. A send whose text holds "fail" fails; others are
@@ -967,6 +1010,35 @@ echo '{{"v":1,"event":"conversations","conversations":[{{"id":"1","title":"Lan",
             } => Some((*connection, *code, text.clone())),
             _ => None,
         }
+    }
+
+    #[test]
+    fn can_send_follows_capabilities() {
+        use crate::aio_core::{AccountId, Capabilities, Conversation, ConversationId};
+        let log = temp("web-can-send");
+        let b = bridge(rich(&log), None);
+        let conv = |encrypted: bool, send_text: bool| Conversation {
+            id: ConversationId("9".into()),
+            account_id: AccountId("100".into()),
+            platform: Platform::Messenger,
+            title: "Lan".into(),
+            participants: vec![],
+            last_activity_ms: 1,
+            unread_count: 0,
+            unread_known: false,
+            end_to_end_encrypted: encrypted,
+            muted_until_ms: 0,
+            capabilities: Capabilities {
+                send_text,
+                ..Capabilities::FULL
+            },
+        };
+        let sendable = b.chat(Platform::Messenger, &conv(true, true));
+        assert!(sendable.e2ee && sendable.can_send);
+        assert!(!b.chat(Platform::Messenger, &conv(true, false)).can_send);
+        assert!(!b.chat(Platform::Messenger, &conv(false, false)).can_send);
+        drop(b);
+        let _ = std::fs::remove_file(log);
     }
 
     #[test]
@@ -1187,6 +1259,32 @@ echo '{{"v":1,"event":"conversations","conversations":[{{"id":"1","title":"Lan",
         assert_eq!(refusal(&got), None);
         let l = wait_log(&log, "mark_read", 1);
         assert!(l[0].contains(r#""up_to_ms":8"#), "{}", l[0]);
+        drop(b);
+        let _ = std::fs::remove_file(log);
+    }
+
+    #[test]
+    fn typing_reaches_a_connector_that_lists_it() {
+        let log = temp("web-typing");
+        let body = format!(
+            r#"echo '{{"v":1,"event":"hello","platform":"messenger","account":"a-messenger","commands":["typing","shutdown"]}}'
+echo '{{"v":1,"event":"status","status":"connected"}}'
+echo '{{"v":1,"event":"conversations","conversations":[{{"id":"1","title":"Lan","last_activity_ms":10,"capabilities":{CAPS}}}]}}'
+{}"#,
+            command_loop(&log, "")
+        );
+        let mut b = bridge(script(Platform::Messenger, &body), None);
+        pump(&mut b, "the chat list", |m| is_chat(m, "messenger:1"));
+        for typing in [true, false] {
+            let got = b.handle(ClientMsg::Typing {
+                chat: "messenger:1".into(),
+                typing,
+            });
+            assert_eq!(refusal(&got), None);
+        }
+        let l = wait_log(&log, "typing", 2);
+        assert!(l[0].contains(r#""typing":true"#), "{}", l[0]);
+        assert!(l[1].contains(r#""typing":false"#), "{}", l[1]);
         drop(b);
         let _ = std::fs::remove_file(log);
     }
@@ -1587,6 +1685,57 @@ while IFS= read -r _; do :; done"#,
     }
 
     #[test]
+    fn a_failed_logout_is_shown_and_keeps_the_session() {
+        let runs = temp("web-logout-fail-runs");
+        let prog = write_exec_script(
+            "web-logout-fail",
+            &format!(
+                r#"if [ "$1" = "logout" ]; then
+  echo 'could not remove this app'"'"'s encrypted-chat device (offline); nothing was deleted.' >&2
+  exit 1
+fi
+echo run >> '{}'
+echo '{{"v":1,"event":"hello","platform":"messenger","account":"1"}}'
+echo '{{"v":1,"event":"conversations","conversations":[{{"id":"1","title":"Lan","is_group":false,"last_activity_ms":5,"capabilities":{}}}]}}'
+echo '{{"v":1,"event":"status","status":"connected"}}'
+while IFS= read -r _; do :; done"#,
+                runs.display(),
+                crate::testkit::CAPS
+            ),
+        );
+        let d =
+            Direct::start(Platform::Messenger, prog.to_str().unwrap(), &["run".into()]).unwrap();
+        let mut b = bridge(d, None);
+        pump(&mut b, "chat listed", |m| {
+            matches!(m, ServerMsg::Chat { .. })
+        });
+        let got = b.handle(ClientMsg::Logout);
+        let (code, text, _) = refusal(&got).expect("the failure is shown");
+        assert_eq!(code, Code::ActionFailed);
+        assert!(text.contains("nothing was deleted"), "{text}");
+        assert!(!got
+            .iter()
+            .filter_map(status)
+            .any(|(c, _, _)| c == Conn::SignedOut));
+        assert!(!got
+            .iter()
+            .any(|m| matches!(m, ServerMsg::Snapshot { chats, .. } if chats.is_empty())));
+        // The connector runs again and the chat is still there.
+        pump(&mut b, "connected again", |m| {
+            matches!(status(m), Some((Conn::Connected, _, _)))
+        });
+        assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 2);
+        let snap = b.snapshot();
+        assert!(
+            matches!(&snap, ServerMsg::Snapshot { chats, .. } if !chats.is_empty()),
+            "chats kept"
+        );
+        drop(b);
+        let _ = std::fs::remove_file(runs);
+        let _ = std::fs::remove_file(prog);
+    }
+
+    #[test]
     fn a_refused_send_names_its_local_id() {
         let (mut b, log) = ready("refused-send");
         let got = b.handle(ClientMsg::Send {
@@ -1672,6 +1821,84 @@ esac
         drop(b);
         for f in [program, runs] {
             let _ = std::fs::remove_file(f);
+        }
+    }
+
+    /// A connector on disk whose `setup-e2ee` succeeds or fails; it logs each run and setup.
+    fn setup_connector(tag: &str, session: &Path, ok: bool) -> (Bridge, PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let runs = temp(&format!("web-{tag}-runs"));
+        let program = temp(&format!("web-{tag}-connector"));
+        let setup = if ok {
+            "echo 'registering' >&2; exit 0"
+        } else {
+            "echo 'registering' >&2; echo 'the server refused' >&2; exit 1"
+        };
+        std::fs::write(
+            &program,
+            format!(
+                r#"#!/bin/sh
+case "$1" in
+path) echo '{session}' ;;
+setup-e2ee) echo setup-e2ee >> '{runs}'; {setup} ;;
+*) echo run >> '{runs}'
+   echo '{{"v":1,"event":"hello","platform":"messenger","account":"a"}}'
+   echo '{{"v":1,"event":"status","status":"connected"}}'
+   while IFS= read -r line; do case "$line" in *'"cmd":"shutdown"'*) exit 0 ;; esac; done ;;
+esac
+"#,
+                session = session.display(),
+                runs = runs.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let d = Direct::start(Platform::Messenger, program.to_str().unwrap(), &[]).unwrap();
+        let mut b = bridge(d, None);
+        pump(&mut b, "the connection", |m| {
+            matches!(status(m), Some((Conn::Connected, ..)))
+        });
+        (b, program, runs)
+    }
+
+    #[test]
+    fn setup_encryption_stops_the_connector_runs_setup_and_restarts_it() {
+        assert_eq!(
+            ClientMsg::parse(r#"{"type":"setup_encryption"}"#).map(|m| m.kind()),
+            Ok("setup_encryption")
+        );
+        for ok in [true, false] {
+            let session = temp("web-setup-session");
+            std::fs::write(&session, "[]").unwrap();
+            let (mut b, program, runs) = setup_connector("setup", &session, ok);
+            let got = b.handle(ClientMsg::SetupEncryption);
+            assert_eq!(refusal(&got), None);
+            assert!(got
+                .iter()
+                .filter_map(status)
+                .any(|(c, _, text)| c == Conn::Connecting
+                    && text.as_deref() == Some("Setting up encrypted chats")));
+            let got = pump(&mut b, "the restart", |m| {
+                matches!(status(m), Some((Conn::Connected, ..)))
+            });
+            let log = std::fs::read_to_string(&runs).unwrap();
+            assert_eq!(
+                log.lines().collect::<Vec<_>>(),
+                ["run", "setup-e2ee", "run"],
+                "ok {ok}"
+            );
+            if ok {
+                assert_eq!(refusal(&got), None);
+            } else {
+                assert_eq!(
+                    refusal(&got).map(|r| (r.0, r.1)),
+                    Some((Code::ActionFailed, "the server refused".into()))
+                );
+            }
+            drop(b);
+            for f in [session, program, runs] {
+                let _ = std::fs::remove_file(f);
+            }
         }
     }
 }

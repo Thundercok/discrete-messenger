@@ -1,5 +1,5 @@
 {
-  "name": "Local",
-  "description": "A quiet terminal-log web messenger for coders.",
+  "name": "Discreet Messenger",
+  "description": "Local-first Messenger client with TUI, web UI, and instant spreadsheet / code editor disguises.",
   "requestFramePermissions": []
 }

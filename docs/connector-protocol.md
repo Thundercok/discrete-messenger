@@ -1,8 +1,8 @@
-# discrete-messenger connector protocol, version 1
+# discreet-messenger connector protocol, version 1
 
-A connector is a separate program that discrete-messenger starts and talks to over its stdin and stdout, one
+A connector is a separate program that discreet-messenger starts and talks to over its stdin and stdout, one
 JSON object per line (UTF-8, `\n` terminated, at most 1 MiB per line). The connector writes
-diagnostics to stderr only; discrete-messenger sends that to a log file, never to the terminal it draws on.
+diagnostics to stderr only; discreet-messenger sends that to a log file, never to the terminal it draws on.
 
 Every line carries `"v": 1`. A reader rejects a line with another version, invalid JSON or an
 unknown `event`/`cmd`, reports it by length only and keeps going. **Error texts never quote the
@@ -13,7 +13,7 @@ The implementations are `tui/src/connector.rs` (host side) and
 [`connector-protocol/sample.jsonl`](connector-protocol/sample.jsonl), which the connector's
 encoder generated.
 
-## Commands (discrete-messenger → connector)
+## Commands (discreet-messenger → connector)
 
 | `cmd` | Fields | Answer |
 |---|---|---|
@@ -27,17 +27,18 @@ encoder generated.
 | `delete_for_me` | `conversation`, `message` (anyone's) | `removed`, or `action_failed` with action `delete_for_me` |
 | `mute` | `conversation`, `until_ms` (negative: until turned on; 0: on now; else the end in ms) | `conversation_updated` with that `muted_until_ms`, or `action_failed` with action `mute` and an empty `message` |
 | `mark_read` | `conversation`, `up_to_ms` | nothing; ignored where `open_marks_read` is false or the time is not newer than the last one |
+| `typing` | `conversation`, `typing` (`true` started, `false` stopped) | nothing; ignored outside encrypted chats that can be sent to |
 | `shutdown` | | the connector emits `status disconnected` and exits 0 |
 
-discrete-messenger closes stdin and kills the process 2 s after `shutdown` if it has not exited.
+discreet-messenger closes stdin and kills the process 2 s after `shutdown` if it has not exited.
 
-## Events (connector → discrete-messenger)
+## Events (connector → discreet-messenger)
 
 | `event` | Fields |
 |---|---|
 | `hello` | `platform` (`messenger` or `discord`), `account`, `display_name` (optional), `commands` (optional: every `cmd` this connector understands; the host does not send others, and tells the user the connector does not support that command). Always the first line. |
 | `status` | `status` (`connecting`, `connected`, `reconnecting`, `auth_expired`, `disconnected`, `failed`), `attempt`, `detail` (optional, never secret) |
-| `conversations` | `conversations`: the full list, replacing what discrete-messenger had |
+| `conversations` | `conversations`: the full list, replacing what discreet-messenger had |
 | `conversation_updated` | `conversation`: one entry, merged |
 | `history` | `conversation`, `messages` (oldest first), `reached_start` |
 | `received` | `message`: live, including the echo of our own send |
@@ -50,21 +51,21 @@ discrete-messenger closes stdin and kills the process 2 s after `shutdown` if it
 | `action_failed` | `conversation`, `message` (empty for `mute`), `action` (`react`, `edit`, `unsend`, `delete_for_me`, `mute`), `error`: refused, or not confirmed within 15 s |
 
 A conversation is `id`, `title` (optional; a 1:1 chat without one is named after its peer),
-`participants` (`id`, optional `name`), `last_activity_ms`, `unread` (optional: when absent discrete-messenger
+`participants` (`id`, optional `name`), `last_activity_ms`, `unread` (optional: when absent discreet-messenger
 keeps its own count), `is_group`, `e2ee`, `muted_until_ms` (optional: absent or 0 when
 notifications are on, negative when muted until turned off, otherwise the time in ms the mute
-ends; discrete-messenger does not ring for a muted chat) and `capabilities`:
+ends; discreet-messenger does not ring for a muted chat) and `capabilities`:
 
 | Capability | Meaning |
 |---|---|
-| `send_text` | Text sends are delivered. False means discrete-messenger refuses the send before it reaches the connector. |
+| `send_text` | Text sends are delivered. False means discreet-messenger refuses the send before it reaches the connector. Capabilities can change while a chat is open: the connector sends `conversation_updated`. The Messenger connector turns it on for an end-to-end encrypted 1:1 chat only once the chat is proven encrypted (an encrypted message arrived in it, or the server lists encrypted devices for the other person) and its encrypted link is connected. |
 | `send_attachment` | Files can be sent. |
 | `react` | Reactions can be sent. |
 | `full_history` | `load_history` returns real pages. |
-| `open_marks_read` | The connector takes `mark_read`: discrete-messenger marks the chat it shows read on the server while the terminal has focus. |
+| `open_marks_read` | The connector takes `mark_read`: discreet-messenger marks the chat it shows read on the server while the terminal has focus. |
 
 A message is `id`, `conversation`, `sender`, `from_me`, `ts_ms`, `content`, and optionally
-`reply_to` (the id it answers) and `edited` (true when `content` is a later version: discrete-messenger
+`reply_to` (the id it answers) and `edited` (true when `content` is a later version: discreet-messenger
 replaces the message with the same `id` instead of adding one).
 
 Message `content` is tagged by `type`: `text` (`text`), `image`/`file`/`video`/`audio`
@@ -73,13 +74,13 @@ Message `content` is tagged by `type`: `text` (`text`), `image`/`file`/`video`/`
 
 ## Rules
 
-- History messages and live messages may overlap; discrete-messenger de-duplicates by message id.
-- `received` for our own message can arrive before `send_confirmed`; discrete-messenger reconciles both.
+- History messages and live messages may overlap; discreet-messenger de-duplicates by message id.
+- `received` for our own message can arrive before `send_confirmed`; discreet-messenger reconciles both.
 - `auth_expired` means only a person can fix it (sign in again). The connector then stops
   trying and waits for `shutdown`.
 - Nothing on this channel carries cookies, tokens or passwords.
-- Additions within version 1 are optional fields and new events or commands. discrete-messenger skips an
+- Additions within version 1 are optional fields and new events or commands. discreet-messenger skips an
   event it does not know instead of treating the connector as broken.
-- If the connector process exits, discrete-messenger marks pending sends failed (`/retry` sends them
+- If the connector process exits, discreet-messenger marks pending sends failed (`/retry` sends them
   again), starts it again after 1 s, 4 s and 16 s, then waits for `/reconnect`. It does not
   restart after `auth_expired` or `failed`.

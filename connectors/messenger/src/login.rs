@@ -62,7 +62,7 @@ pub async fn run(path: &Path, replace: bool) -> Result<()> {
 fn signed_in_text(account: &str, path: &Path) -> String {
     format!(
         "Signed in as account {account}. Session saved to {} (mode 600).\n\
-         Start chatting with: ./discrete-messenger",
+         Start chatting with: ./discreet-messenger",
         path.display()
     )
 }
@@ -71,8 +71,8 @@ fn signed_in_text(account: &str, path: &Path) -> String {
 pub fn already_signed_in_text(path: &Path) -> String {
     format!(
         "Already signed in: a session is saved at {}.\n\
-         Start chatting: ./discrete-messenger · test it: ./discrete-messenger check\n\
-         Signed out by Meta? Sign in again over it: ./discrete-messenger login --replace",
+         Start chatting: ./discreet-messenger · test it: ./discreet-messenger check\n\
+         Signed out by Meta? Sign in again over it: ./discreet-messenger login --replace",
         path.display()
     )
 }
@@ -140,8 +140,8 @@ async fn poll(ws: &mut Ws) -> Result<Jar> {
             // The cookies alone do not prove messenger.com accepts them: confirm with the
             // same request `run` starts with before anything is saved.
             let verdict = match web.home(&jar).await {
-                Ok((state, config)) if accepted(state, config.is_some()) => return Ok(jar),
-                Ok((state, _)) => format!("messenger.com answered {state:?}"),
+                Ok(h) if accepted(h.state, h.config.is_some()) => return Ok(jar),
+                Ok(h) => format!("messenger.com answered {:?}", h.state),
                 Err(e) => format!("{e}"),
             };
             if last.as_deref() != Some(verdict.as_str()) {
@@ -315,14 +315,14 @@ fn to_jar(cookies: &[Value]) -> Result<Jar> {
     Jar::from_json(&Value::Array(kept).to_string()).context("building the cookie jar")
 }
 
-/// `$XDG_DATA_HOME/discrete-messenger/messenger/chrome-profile`, else `~/.local/share/...`. The profile
+/// `$XDG_DATA_HOME/discreet-messenger/messenger/chrome-profile`, else `~/.local/share/...`. The profile
 /// keeps the browser signed in, so a later `login --replace` may not need the password.
 pub fn profile_dir() -> Result<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .context("HOME is not set")?;
-    Ok(base.join("discrete-messenger/messenger/chrome-profile"))
+    Ok(base.join("discreet-messenger/messenger/chrome-profile"))
 }
 
 /// Why sign-in cannot open its browser window here: on Linux with neither an X nor a
@@ -341,7 +341,7 @@ fn no_screen(
     Some(format!(
         "sign-in opens a Chrome window, and this session has no screen (DISPLAY and \
          WAYLAND_DISPLAY are unset, as over plain SSH). Sign in on a computer with a screen \
-         with `./discrete-messenger login`, then copy the session file it saves to {} here \
+         with `./discreet-messenger login`, then copy the session file it saves to {} here \
          (for example with scp, keeping it mode 600: it is a secret, never paste it into a \
          chat). `ssh -X` with an X server on your side also works",
         session.display()
@@ -409,7 +409,7 @@ mod tests {
     fn login_ends_by_saying_what_to_run_next() {
         let ok = signed_in_text("100", Path::new("/s.json"));
         assert!(ok.contains("account 100") && ok.contains("/s.json"), "{ok}");
-        assert!(ok.ends_with("./discrete-messenger"), "{ok}");
+        assert!(ok.ends_with("./discreet-messenger"), "{ok}");
         let again = already_signed_in_text(Path::new("/s.json"));
         assert!(
             again.starts_with("Already signed in") && again.contains("/s.json"),
@@ -425,7 +425,7 @@ mod tests {
 
     #[test]
     fn without_a_screen_sign_in_says_how_to_bring_a_session_over() {
-        let p = Path::new("/home/u/.config/discrete-messenger/messenger/session.json");
+        let p = Path::new("/home/u/.config/discreet-messenger/messenger/session.json");
         let why = no_screen(true, None, Some("".into()), p).unwrap();
         assert!(why.contains("no screen"), "{why}");
         assert!(why.contains("copy the session file"), "{why}");

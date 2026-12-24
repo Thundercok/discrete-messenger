@@ -180,6 +180,69 @@ done
     let _ = std::fs::remove_file(&log);
 }
 
+#[cfg(unix)]
+#[test]
+fn typing_follows_the_input_and_stops_on_a_chat_switch() {
+    use crate::connector::ConnectorHost;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let log = std::env::temp_dir().join(format!("aio-typing-{}", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    const CAPS: &str = r#"{"send_text":true,"send_attachment":false,"react":true,"full_history":true,"open_marks_read":true}"#;
+    let script = format!(
+        r#"echo '{{"v":1,"event":"hello","platform":"messenger","account":"100","commands":["load_conversations","load_history","send","typing","shutdown"]}}'
+echo '{{"v":1,"event":"status","status":"connected"}}'
+echo '{{"v":1,"event":"conversations","conversations":[{{"id":"1","title":"Lan","last_activity_ms":20,"capabilities":{CAPS}}},{{"id":"2","title":"Minh","last_activity_ms":10,"capabilities":{CAPS}}}]}}'
+while IFS= read -r line; do
+  case "$line" in
+*'"cmd":"typing"'*) printf '%s\n' "$line" >> '{log}' ;;
+*'"cmd":"shutdown"'*) exit 0 ;;
+  esac
+done
+"#,
+        log = log.display()
+    );
+    let (tx, rx) = mpsc::channel();
+    let host = ConnectorHost::spawn("sh", &["-c".into(), script], Stdio::null(), tx).unwrap();
+    let mut app = App::new(
+        true,
+        None,
+        PlatformFilter::All,
+        DEFAULT_INLINE_LINES,
+        one(Direct::with(Some(host), rx)),
+        Vec::new(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.rooms.len() < 2 {
+        assert!(Instant::now() < deadline, "timed out waiting for chats");
+        app.handle_events();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let now = Instant::now();
+    app.current_room = Some("messenger:1".into());
+    app.input = "/mute".into();
+    app.sync_typing(now);
+    app.input = "chào".into();
+    app.sync_typing(now);
+    app.sync_typing(now);
+    app.current_room = Some("messenger:2".into());
+    app.sync_typing(now);
+    app.input.clear();
+    app.sync_typing(now);
+    std::thread::sleep(Duration::from_millis(150));
+    let got: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            format!("{}={}", v["conversation"].as_str().unwrap(), v["typing"])
+        })
+        .collect();
+    assert_eq!(got, ["1=true", "1=false", "2=true", "2=false"]);
+    let _ = std::fs::remove_file(&log);
+}
+
 #[test]
 fn direct_mode_against_a_fake_connector() {
     use crate::connector::ConnectorHost;
@@ -295,7 +358,8 @@ done
         a.empty_chat_text("messenger:111") == "No messages"
     });
     assert!(
-        app.status.contains("End-to-end encrypted"),
+        app.status
+            .contains("Earlier messages are in the Messenger app"),
         "{}",
         app.status
     );
@@ -310,7 +374,7 @@ done
     );
     assert!(app
         .read_only_reason()
-        .is_some_and(|r| r.contains("discrete-messenger login --replace")));
+        .is_some_and(|r| r.contains("discreet-messenger login --replace")));
     // Once other status text replaces "reconnecting", the footer still says so.
     let status = std::mem::replace(&mut app.status, "Pinned".into());
     app.set_link(Platform::Messenger, LinkState::Connected);
@@ -847,7 +911,8 @@ fn chat_list_edge_cases_and_per_chat_notices_are_said_plainly() {
     assert_eq!(app.current_room.as_deref(), Some("messenger:1"));
     app.execute_input("em đây".into(), false);
     assert!(
-        app.status.starts_with("Not sent: end-to-end"),
+        app.status
+            .starts_with("Not sent: this chat is read-only here"),
         "{}",
         app.status
     );
@@ -937,4 +1002,63 @@ fn the_link_note_is_hidden_only_by_its_own_connection_text() {
     );
     app.status = "Pinned".into();
     assert_eq!(app.link_note().as_deref(), Some("Messenger reconnecting…"));
+}
+
+#[test]
+fn an_encrypted_chat_shows_the_history_line_and_the_setup_note() {
+    use crate::aio_core::{Account, AccountId, Capabilities, ConnectorEvent, Conversation};
+    use crate::connector::HostEvent;
+    use crate::platform::Platform;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut d = Direct::with(None, rx);
+    let _ = d.store.add_account(
+        Account {
+            id: AccountId("100".into()),
+            platform: Platform::Messenger,
+            display_name: "me".into(),
+            status: ConnectionStatus::Connected,
+        },
+        std::time::Instant::now(),
+    );
+    let mut app = App::new(
+        true,
+        None,
+        PlatformFilter::All,
+        DEFAULT_INLINE_LINES,
+        one(d),
+        Vec::new(),
+    );
+    let send = |e| {
+        tx.send((std::time::Instant::now(), HostEvent::Event(e)))
+            .unwrap()
+    };
+    send(ConnectorEvent::Conversations {
+        account: AccountId("100".into()),
+        conversations: vec![Conversation {
+            id: ConversationId("1".into()),
+            account_id: AccountId("100".into()),
+            platform: Platform::Messenger,
+            title: "Lan".into(),
+            participants: vec![],
+            last_activity_ms: 10,
+            unread_count: 0,
+            unread_known: true,
+            end_to_end_encrypted: true,
+            muted_until_ms: 0,
+            capabilities: Capabilities::READ_ONLY,
+        }],
+    });
+    app.handle_events();
+    assert_eq!(app.status, "🔒 Earlier messages are in the Messenger app.");
+    assert_eq!(
+        app.read_only_reason().as_deref(),
+        Some("🔒 read-only here: reply in the Messenger app")
+    );
+    send(ConnectorEvent::Status {
+        account: AccountId("100".into()),
+        status: ConnectionStatus::Connected,
+        note: Some("n".into()),
+    });
+    app.handle_events();
+    assert_eq!(app.read_only_reason().as_deref(), Some("🔒 n"));
 }

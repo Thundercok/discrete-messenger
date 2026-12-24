@@ -9,10 +9,10 @@ picture and a voice message; a phone with Messenger open on the same account.
 
 | # | Action | Expected | Result |
 |---|---|---|---|
-| 1 | `./discrete-messenger login` and sign in on messenger.com in the window that opens | Window closes by itself; prints the account id and the session path; no password asked in the terminal | |
-| 2 | `./discrete-messenger login --replace` | Same as 1; the old session is replaced | |
-| 3 | `./discrete-messenger doctor` | `result:    ready; start with: …`; `session:` shows mode 600 | |
-| 4 | `./discrete-messenger` | Status says connecting, then the chat list; dot `M●` turns green | |
+| 1 | `./discreet-messenger login` and sign in on messenger.com in the window that opens | Window closes by itself; prints the account id and the session path; no password asked in the terminal | |
+| 2 | `./discreet-messenger login --replace` | Same as 1; the old session is replaced | |
+| 3 | `./discreet-messenger doctor` | `result:    ready; start with: …`; `session:` shows mode 600 | |
+| 4 | `./discreet-messenger` | Status says connecting, then the chat list; dot `M●` turns green | |
 | 5 | Look at the chat list | Groups show their names; unnamed groups show member names or a count; most recent first | |
 | 6 | Open a group (←→ or ^O and type part of its name) | History shows within a few seconds, newest at the bottom | |
 | 7 | `/older` (or PgUp at the top) | "Loading older messages…", then earlier messages appear above | |
@@ -40,8 +40,24 @@ picture and a voice message; a phone with Messenger open on the same account.
 | 29 | Turn Wi-Fi off for 30 s; have someone send 2 messages; turn it back on | `M●` turns grey and the footer says "Messenger reconnecting…", then `M●` is green again; both messages show, none lost or doubled | |
 | 30 | Send a message and quit (^D) right away | Waits up to 3 s; quits cleanly; names any message not confirmed | |
 | 31 | Send 6 messages within 5 s | The 6th fails with "sending too fast: wait a few seconds, then /retry"; `/retry` later sends it | |
-| 32 | Open an end-to-end encrypted 1:1 chat | 🔒 in its name; input says it is read-only here (reply in the Messenger app) | |
-| 33 | Run `./discrete-messenger web` | Opens the browser directly on the chat sheet (`Budget 2027 v3`) | |
+| 32a | `./discreet-messenger check` | Prints `encrypted chats: device 122` (or the device `setup-e2ee` registered) | |
+| 32b | Receive a message in an encrypted 1:1 chat | It appears within a few seconds, in that chat | |
+| 32c | Send to yourself (your own 1:1 chat) | The phone shows it | |
+| 32d | Send to a friend who agreed to test | They get it; the row turns `sent` | |
+| 32e | Reply to one of their messages | Their app shows it as a reply to that message | |
+| 32f | React, then remove the reaction | Their app shows the reaction, then not | |
+| 32g | Edit one of your messages | Their app shows the new text, marked edited | |
+| 32h | Unsend one of your messages | Their app shows it as removed | |
+| 32i | Read receipts both ways | Opening their message marks it seen on their side; theirs shows here | |
+| 32j | Typing both ways | Each side sees the other typing | |
+| 32k | Encrypted group: receive, send, react | Messages arrive named by sender; yours reaches every member; a reaction shows for them | |
+| 32l | Quit and start again, open a chat | Earlier messages are there; above them: "Earlier messages are in the Messenger app." | |
+| 32m | Have someone write while the app is closed, then start it | Those messages arrive at the start | |
+| 32n | Web: send in an encrypted chat; check the disguise | It sends; the sheet shows no new wording | |
+| 32o | `./discreet-messenger logout` (online) | Says the device was removed; Messenger's settings no longer list it | |
+| 32p | `logout` with the network off | Fails with `(offline); nothing was deleted`; `check` still shows the device | |
+| 32q | `logout --force` with the network off | Deletes; says the device stays listed in Messenger's settings until removed there | |
+| 33 | Run `./discreet-messenger web` | Opens the browser directly on the chat sheet (`Budget 2027 v3`) | |
 | 34 | Send a message from the formula bar (Enter) | Row status shows `sending`, then `sent`; it appears on the phone | |
 | 35 | Press Esc (with no menu open), then Ctrl+Shift+Space | Esc shows the budget cover sheet; Ctrl+Shift+Space returns to the chat sheet | |
 | 36 | Switch browser tabs and come back | Budget cover sheet is showing on return | |
@@ -51,5 +67,5 @@ picture and a voice message; a phone with Messenger open on the same account.
 | 40 | Have someone send a message in disguise mode | No sound and no desktop notification arrives | |
 | 41 | Watch the browser tab title during unread arrivals | Title stays `Budget 2027 v3.xlsx` with no unread count | |
 
-When a line fails, `./discrete-messenger doctor` and `/status` inside the app say what the
+When a line fails, `./discreet-messenger doctor` and `/status` inside the app say what the
 connector saw. Each ❌ gets reproduced offline in a test, then fixed.

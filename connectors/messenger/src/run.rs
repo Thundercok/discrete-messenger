@@ -7,12 +7,19 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use messenger_client::cookies::Jar;
 use messenger_client::gateway::{Gateway, GatewayError, Socket};
 use messenger_client::ls;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, error::TryRecvError};
 
-use crate::engine::{Engine, Output};
+use crate::e2ee::auth::E2eeAuth;
+use crate::e2ee::bridge::{Bridge, BridgeOut};
+use crate::e2ee::link::{self, LinkConfig, LinkHandle};
+use crate::e2ee::msgstore::MsgStore;
+use crate::e2ee::register::StorePaths;
+use crate::e2ee::{self, E2eeCmd, E2eeEvent};
+use crate::engine::{Engine, Output, Route, route};
 use crate::map;
 use crate::session::{self, Session};
 use crate::web::{PageState, Web};
@@ -85,6 +92,225 @@ impl Io {
     }
 }
 
+/// How long a page load for a fresh encrypted-chat key may take, and the wait before retrying.
+const AUTH_TIMEOUT: Duration = Duration::from_secs(30);
+const AUTH_RETRY: Duration = Duration::from_secs(60);
+
+/// What starting the encrypted link needs; absent when there is no session.
+struct LinkStart {
+    session_path: std::path::PathBuf,
+    account: String,
+    web: Web,
+    /// The session's cookies as of the last connect, for reloading the page.
+    jar: Jar,
+}
+
+/// The encrypted link beside the LightSpeed socket, and what turns its events into wire events.
+struct Encrypted {
+    link: Option<LinkHandle>,
+    bridge: Bridge,
+    /// The status detail: `None` while the link is up, else why encrypted chats are off.
+    note: Option<&'static str>,
+    start: Option<LinkStart>,
+}
+
+impl Encrypted {
+    fn new(session: &Session, web: &Web) -> Self {
+        let store = match e2ee::data_dir() {
+            Some(d) => MsgStore::open(&d.join("e2ee-messages"), &session.account),
+            None => MsgStore::disabled(),
+        };
+        Self {
+            link: None,
+            bridge: Bridge::new(session.account.clone(), store),
+            note: Some(e2ee::CONNECTING),
+            start: Some(LinkStart {
+                session_path: session.path.clone(),
+                account: session.account.clone(),
+                web: web.clone(),
+                jar: session.jar.clone(),
+            }),
+        }
+    }
+
+    /// No session: nothing to start.
+    fn off() -> Self {
+        Self {
+            link: None,
+            bridge: Bridge::new(String::new(), MsgStore::disabled()),
+            note: None,
+            start: None,
+        }
+    }
+
+    /// The page of a fresh connect: starts the link the first time, then hands it the new key.
+    fn on_page(&mut self, jar: &Jar, auth: Option<E2eeAuth>) {
+        let Some(start) = &mut self.start else {
+            return;
+        };
+        start.jar = jar.clone();
+        match (&self.link, auth) {
+            (Some(link), Some(auth)) => {
+                let _ = link.cmds.send(E2eeCmd::Auth(auth));
+            }
+            (None, Some(auth)) => {
+                self.link = Some(link::spawn(LinkConfig {
+                    paths: StorePaths::for_session(&start.session_path, &start.account),
+                    account: start.account.clone(),
+                    auth,
+                }));
+            }
+            (Some(_), None) => {}
+            (None, None) => self.note = Some(e2ee::NO_AUTH),
+        }
+    }
+
+    fn emit(&self, out: BridgeOut, io: &Io) {
+        for e in out.events {
+            io.emit(e);
+        }
+        if let Some(link) = &self.link {
+            for c in out.link {
+                let _ = link.cmds.send(c);
+            }
+        }
+    }
+
+    /// The link's task is gone: encrypted chats stay off until a restart.
+    fn died(&mut self) {
+        diag!("the encrypted link stopped");
+        self.link = None;
+        self.note = Some(e2ee::STOPPED);
+    }
+
+    /// A link event without waiting.
+    fn try_event(&mut self) -> Option<E2eeEvent> {
+        let link = self.link.as_mut()?;
+        match link.events.try_recv() {
+            Ok(ev) => Some(ev),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                self.died();
+                None
+            }
+        }
+    }
+
+    /// The next link event; never resolves while there is no link.
+    async fn event(&mut self) -> Option<E2eeEvent> {
+        match &mut self.link {
+            Some(link) => link.events.recv().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// When the bridge next needs a tick (a disappearing message), or far away.
+    fn deadline(&self) -> tokio::time::Instant {
+        match self.bridge.next_deadline() {
+            Some(d) => tokio::time::Instant::from_std(d),
+            None => tokio::time::Instant::now() + Duration::from_secs(3600),
+        }
+    }
+
+    fn tick(&mut self, io: &Io) {
+        let out = self.bridge.tick(Instant::now(), wall_us() / 1000);
+        self.emit(out, io);
+    }
+
+    /// `up`: LightSpeed is connected, so a new note goes out as a `connected` status now;
+    /// otherwise the next `connected` status carries it.
+    fn handle(&mut self, ev: Option<E2eeEvent>, engine: &mut Engine, io: &Io, up: bool) {
+        match ev {
+            None => self.died(),
+            Some(E2eeEvent::Note(note)) => {
+                self.note = note;
+                let out = self.bridge.on_note(note, &mut engine.dir);
+                self.emit(out, io);
+                if up {
+                    io.status(WireStatus::Connected, 0, note.map(Into::into));
+                }
+            }
+            Some(E2eeEvent::Sent { local, id, ts_ms }) => {
+                let out = self.bridge.on_sent(local, id, ts_ms, &mut engine.dir);
+                self.emit(out, io);
+            }
+            Some(E2eeEvent::SendFailed { local, error }) => {
+                let out = self.bridge.on_send_failed(local, error);
+                self.emit(out, io);
+            }
+            Some(E2eeEvent::Devices { user, count }) => {
+                let out = self.bridge.on_devices(user, count, &mut engine.dir);
+                self.emit(out, io);
+            }
+            Some(E2eeEvent::Inbound(inbound)) => {
+                let out = self.bridge.on_inbound(
+                    *inbound,
+                    &mut engine.dir,
+                    Instant::now(),
+                    wall_us() / 1000,
+                );
+                self.emit(out, io);
+            }
+            Some(E2eeEvent::NeedAuth) => self.refresh(),
+        }
+    }
+
+    /// Loads the page again for a fresh key and hands it to the link, retrying until that
+    /// works or the link is gone. The page load sets no cookies, so there is no rotation to save.
+    fn refresh(&self) {
+        let (Some(link), Some(start)) = (&self.link, &self.start) else {
+            return;
+        };
+        let tx = link.cmds.clone();
+        let web = start.web.clone();
+        let jar = start.jar.clone();
+        tokio::spawn(async move {
+            loop {
+                match tokio::time::timeout(AUTH_TIMEOUT, web.home(&jar)).await {
+                    Ok(Ok(crate::web::Home {
+                        e2ee: Some(auth), ..
+                    })) => {
+                        let _ = tx.send(E2eeCmd::Auth(auth));
+                        return;
+                    }
+                    Ok(Ok(_)) => diag!("the page carried no encrypted-chat key"),
+                    Ok(Err(e)) => diag!("{e}"),
+                    Err(_) => diag!("the page did not load in {} s", AUTH_TIMEOUT.as_secs()),
+                }
+                if tx.is_closed() {
+                    return;
+                }
+                tokio::time::sleep(AUTH_RETRY).await;
+            }
+        });
+    }
+
+    fn shutdown(&self) {
+        if let Some(link) = &self.link {
+            let _ = link.cmds.send(E2eeCmd::Shutdown);
+        }
+    }
+}
+
+/// A command from AIO: encrypted chats go to the bridge, the rest to the engine.
+fn command(
+    cmd: WireCommand,
+    engine: &mut Engine,
+    enc: &mut Encrypted,
+    io: &Io,
+) -> Vec<crate::engine::Task> {
+    match route(&cmd, &engine.dir) {
+        Route::E2ee => {
+            let out = enc
+                .bridge
+                .on_command(cmd, &engine.dir, enc.note, Instant::now(), wall_us());
+            enc.emit(out, io);
+            Vec::new()
+        }
+        Route::LightSpeed => io.emit_all(engine.on_command(cmd, Instant::now(), wall_us())),
+    }
+}
+
 pub async fn run(path: &Path) -> i32 {
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<WireEvent>();
     let writer = tokio::spawn(async move {
@@ -122,9 +348,14 @@ pub async fn run(path: &Path) -> i32 {
             io.status(
                 WireStatus::AuthExpired,
                 0,
-                Some(format!("{e}. Sign in with: ./discrete-messenger login")),
+                Some(format!("{e}. Sign in with: ./discreet-messenger login")),
             );
-            idle(&mut io, &mut Engine::new(String::new())).await;
+            idle(
+                &mut io,
+                &mut Engine::new(String::new()),
+                &mut Encrypted::off(),
+            )
+            .await;
             2
         }
     };
@@ -210,6 +441,19 @@ async fn supervise(mut session: Session, io: &mut Io) -> i32 {
         }
     };
     let mut engine = Engine::new(session.account.clone());
+    let mut enc = Encrypted::new(&session, &web);
+    let code = keep_connected(&mut session, io, &web, &mut engine, &mut enc).await;
+    enc.shutdown();
+    code
+}
+
+async fn keep_connected(
+    session: &mut Session,
+    io: &mut Io,
+    web: &Web,
+    engine: &mut Engine,
+    enc: &mut Encrypted,
+) -> i32 {
     let mut attempt: u32 = 0;
     loop {
         if attempt == 0 {
@@ -218,10 +462,11 @@ async fn supervise(mut session: Session, io: &mut Io) -> i32 {
             io.status(WireStatus::Reconnecting, attempt, None);
         }
         let started = Instant::now();
-        match connect(&web, &mut session, &mut engine).await {
-            Ok(mut socket) => {
+        match connect(web, session, engine).await {
+            Ok((mut socket, auth)) => {
+                enc.on_page(&session.jar, auth);
                 io.emit(engine.conversations());
-                io.status(WireStatus::Connected, 0, None);
+                io.status(WireStatus::Connected, 0, enc.note.map(Into::into));
                 diag!(
                     "connected in {} ms with {} conversations",
                     started.elapsed().as_millis(),
@@ -230,7 +475,7 @@ async fn supervise(mut session: Session, io: &mut Io) -> i32 {
                 let up_since = Instant::now();
                 let tasks = io.emit_all(engine.on_connected(Instant::now(), wall_us() / 1000));
                 let exit = match send_tasks(&mut socket, tasks).await {
-                    Ok(()) => drive(&mut socket, &mut engine, io).await,
+                    Ok(()) => drive(&mut socket, engine, io, enc).await,
                     Err(e) => exit_for(e),
                 };
                 io.emit_all(engine.on_disconnected());
@@ -246,11 +491,11 @@ async fn supervise(mut session: Session, io: &mut Io) -> i32 {
                             0,
                             Some(
                                 "Messenger signed this session out. Sign in again with: \
-                                 ./discrete-messenger login --replace"
+                                 ./discreet-messenger login --replace"
                                     .into(),
                             ),
                         );
-                        idle(io, &mut engine).await;
+                        idle(io, engine, enc).await;
                         return 3;
                     }
                     Exit::Lost(why) => {
@@ -263,7 +508,7 @@ async fn supervise(mut session: Session, io: &mut Io) -> i32 {
             Err(ConnectError::NeedsUser(status, detail)) => {
                 diag!("{detail}");
                 io.status(status, 0, Some(detail));
-                idle(io, &mut engine).await;
+                idle(io, engine, enc).await;
                 return 3;
             }
             Err(ConnectError::Transient(why)) => {
@@ -275,7 +520,7 @@ async fn supervise(mut session: Session, io: &mut Io) -> i32 {
                 io.status(WireStatus::Reconnecting, attempt, Some(why));
             }
         }
-        if backoff(io, &mut engine, attempt).await {
+        if backoff(io, engine, enc, attempt).await {
             io.status(WireStatus::Disconnected, 0, None);
             return 0;
         }
@@ -286,9 +531,13 @@ async fn connect(
     web: &Web,
     session: &mut Session,
     engine: &mut Engine,
-) -> Result<Socket, ConnectError> {
+) -> Result<(Socket, Option<E2eeAuth>), ConnectError> {
     let t = Instant::now();
-    let (state, config) = web
+    let crate::web::Home {
+        state,
+        config,
+        e2ee: auth,
+    } = web
         .home(&session.jar)
         .await
         .map_err(|e| ConnectError::Transient(e.to_string()))?;
@@ -298,7 +547,7 @@ async fn connect(
             return Err(ConnectError::NeedsUser(
                 WireStatus::AuthExpired,
                 "Messenger shows the sign-in page: the saved session expired. Sign in again \
-                 with: ./discrete-messenger login --replace"
+                 with: ./discreet-messenger login --replace"
                     .into(),
             ));
         }
@@ -306,7 +555,7 @@ async fn connect(
             return Err(ConnectError::NeedsUser(
                 WireStatus::Failed,
                 "Messenger wants a security check confirmed. Open messenger.com in your \
-                 browser, complete it there, then restart discrete-messenger."
+                 browser, complete it there, then restart discreet-messenger."
                     .into(),
             ));
         }
@@ -356,7 +605,7 @@ async fn connect(
             GatewayError::Deauth => ConnectError::NeedsUser(
                 WireStatus::AuthExpired,
                 "Messenger signed this session out. Sign in again with: \
-                 ./discrete-messenger login --replace"
+                 ./discreet-messenger login --replace"
                     .into(),
             ),
             e => ConnectError::Transient(describe(&e)),
@@ -378,7 +627,7 @@ async fn connect(
             Err(e) => diag!("rotated cookies not saved: {e}"),
         }
     }
-    Ok(socket)
+    Ok((socket, auth))
 }
 
 fn describe(e: &GatewayError) -> String {
@@ -403,8 +652,12 @@ async fn send_tasks(
     Ok(())
 }
 
-async fn drive(socket: &mut Socket, engine: &mut Engine, io: &mut Io) -> Exit {
+async fn drive(socket: &mut Socket, engine: &mut Engine, io: &mut Io, enc: &mut Encrypted) -> Exit {
     loop {
+        while let Some(ev) = enc.try_event() {
+            enc.handle(Some(ev), engine, io, true);
+        }
+        enc.tick(io);
         loop {
             let cmd = match io.cmds.try_recv() {
                 Ok(WireCommand::Shutdown) | Err(TryRecvError::Disconnected) => {
@@ -413,7 +666,7 @@ async fn drive(socket: &mut Socket, engine: &mut Engine, io: &mut Io) -> Exit {
                 Ok(cmd) => cmd,
                 Err(TryRecvError::Empty) => break,
             };
-            let tasks = io.emit_all(engine.on_command(cmd, Instant::now(), wall_us()));
+            let tasks = command(cmd, engine, enc, io);
             if let Err(e) = send_tasks(socket, tasks).await {
                 return exit_for(e);
             }
@@ -438,16 +691,19 @@ async fn drive(socket: &mut Socket, engine: &mut Engine, io: &mut Io) -> Exit {
 }
 
 /// Waits before the next attempt while still answering AIO. True on shutdown.
-async fn backoff(io: &mut Io, engine: &mut Engine, attempt: u32) -> bool {
+async fn backoff(io: &mut Io, engine: &mut Engine, enc: &mut Encrypted, attempt: u32) -> bool {
     let wait = backoff_for(attempt);
     let until = tokio::time::Instant::now() + wait;
     loop {
+        let tick = enc.deadline();
         tokio::select! {
             () = tokio::time::sleep_until(until) => return false,
+            () = tokio::time::sleep_until(tick) => enc.tick(io),
+            ev = enc.event() => enc.handle(ev, engine, io, false),
             cmd = io.cmds.recv() => match cmd {
                 None | Some(WireCommand::Shutdown) => return true,
                 Some(cmd) => {
-                    io.emit_all(engine.on_command(cmd, Instant::now(), wall_us()));
+                    command(cmd, engine, enc, io);
                 }
             }
         }
@@ -455,13 +711,20 @@ async fn backoff(io: &mut Io, engine: &mut Engine, attempt: u32) -> bool {
 }
 
 /// Signed out or stopped: answer from what is known until AIO shuts the connector down.
-async fn idle(io: &mut Io, engine: &mut Engine) {
+async fn idle(io: &mut Io, engine: &mut Engine, enc: &mut Encrypted) {
     io.emit_all(engine.close());
-    while let Some(cmd) = io.cmds.recv().await {
-        if cmd == WireCommand::Shutdown {
-            return;
+    loop {
+        let tick = enc.deadline();
+        tokio::select! {
+            () = tokio::time::sleep_until(tick) => enc.tick(io),
+            ev = enc.event() => enc.handle(ev, engine, io, false),
+            cmd = io.cmds.recv() => match cmd {
+                None | Some(WireCommand::Shutdown) => return,
+                Some(cmd) => {
+                    command(cmd, engine, enc, io);
+                }
+            }
         }
-        io.emit_all(engine.on_command(cmd, Instant::now(), wall_us()));
     }
 }
 

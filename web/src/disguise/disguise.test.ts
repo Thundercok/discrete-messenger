@@ -80,7 +80,7 @@ describe('disguise', () => {
     for (const code of codes) {
       for (const conn of conns) {
         const text = disguiseText(code, conn);
-        expect(text).not.toMatch(/messenger|local|microsoft|excel|discrete/i);
+        expect(text).not.toMatch(/messenger|local|microsoft|excel|discreet|discrete/i);
       }
     }
   });

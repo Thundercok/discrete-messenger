@@ -29,9 +29,9 @@ mkdir -p "$MACOS_DIR" "$RES_DIR/web"
 swiftc -O -framework AppKit -framework WebKit "$ROOT/macos/Launcher.swift" -o "$MACOS_DIR/$BIN_NAME"
 
 # Bundle binaries and web dist
-cp "$ROOT/tui/target/release/discrete-messenger-tui" "$RES_DIR/discrete-messenger-tui"
+cp "$ROOT/tui/target/release/discreet-messenger-tui" "$RES_DIR/discreet-messenger-tui"
 cp "$ROOT/connectors/messenger/target/release/dm-messenger-connector" "$RES_DIR/dm-messenger-connector"
-chmod +x "$RES_DIR/discrete-messenger-tui" "$RES_DIR/dm-messenger-connector"
+chmod +x "$RES_DIR/discreet-messenger-tui" "$RES_DIR/dm-messenger-connector"
 cp -R "$ROOT/web/dist/." "$RES_DIR/web/"
 
 # Generate crisp green spreadsheet AppIcon.icns

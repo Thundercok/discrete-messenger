@@ -26,7 +26,7 @@ pub struct CliOptions {
 pub fn usage_text() -> &'static str {
     // concat! keeps each line's leading spaces; a `\` line continuation would strip them.
     concat!(
-        "Usage: discrete-messenger-tui [OPTIONS] [CHAT...]\n",
+        "Usage: discreet-messenger-tui [OPTIONS] [CHAT...]\n",
         "\n",
         "CHAT opens the first chat whose name contains it (Vietnamese accents and case ignored).\n",
         "Inside the app, /help lists commands and keys.\n",

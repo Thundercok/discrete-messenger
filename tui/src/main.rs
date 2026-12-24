@@ -26,7 +26,7 @@ use ui::{run_fullscreen, run_inline};
 fn main() {
     // Display, not the Debug form `?` on main would print (`Custom { kind: NotFound, … }`).
     if let Err(e) = run() {
-        eprintln!("discrete-messenger-tui: {e}");
+        eprintln!("discreet-messenger-tui: {e}");
         std::process::exit(1);
     }
 }
@@ -35,13 +35,13 @@ fn run() -> io::Result<()> {
     let opts = match parse_cli_args(env::args().skip(1)) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("discrete-messenger-tui: {e}");
+            eprintln!("discreet-messenger-tui: {e}");
             std::process::exit(2);
         }
     };
 
     if opts.show_version {
-        println!("discrete-messenger-tui {}", env!("CARGO_PKG_VERSION"));
+        println!("discreet-messenger-tui {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if opts.show_help {
@@ -79,7 +79,7 @@ fn connector_program() -> String {
         }
     }
     let built = env::current_exe().ok().and_then(|exe| {
-        // <repo>/tui/target/<profile>/discrete-messenger-tui
+        // <repo>/tui/target/<profile>/discreet-messenger-tui
         let repo = exe.parent()?.parent()?.parent()?.parent()?.to_path_buf();
         let p: PathBuf = repo.join("connectors/messenger/target/release/dm-messenger-connector");
         p.is_file().then_some(p)
@@ -94,7 +94,7 @@ fn connector_program() -> String {
 fn connector_start_error(platform: Platform, program: &str, e: &io::Error) -> String {
     let fix = match (e.kind(), platform) {
         (io::ErrorKind::NotFound, Platform::Messenger) => {
-            ": it is not built yet. ./discrete-messenger builds it, or run cargo build \
+            ": it is not built yet. ./discreet-messenger builds it, or run cargo build \
              --release in connectors/messenger, or set DM_MESSENGER_CONNECTOR to its path"
                 .to_string()
         }
@@ -180,7 +180,7 @@ fn run_direct(opts: &CliOptions) -> io::Result<()> {
     // Dropping the app stops the connector (shutdown, then kill after 2 s).
     drop(app);
     for line in note.iter().flat_map(|n| n.lines()) {
-        eprintln!("discrete-messenger-tui: {line}");
+        eprintln!("discreet-messenger-tui: {line}");
     }
     res
 }
@@ -196,7 +196,7 @@ mod connector_error_tests {
         let e = io::Error::from(io::ErrorKind::NotFound);
         let msg = connector_start_error(Platform::Messenger, "dm-messenger-connector", &e);
         assert!(msg.contains("not built yet"), "{msg}");
-        assert!(msg.contains("./discrete-messenger builds it"), "{msg}");
+        assert!(msg.contains("./discreet-messenger builds it"), "{msg}");
         assert!(msg.contains("DM_MESSENGER_CONNECTOR"), "{msg}");
         let e = io::Error::from(io::ErrorKind::PermissionDenied);
         assert!(connector_start_error(Platform::Messenger, "x", &e).contains("chmod +x"));

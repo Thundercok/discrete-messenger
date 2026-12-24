@@ -29,6 +29,11 @@ pub struct Directory {
     /// Members per thread, from `addParticipantIdToGroupThread`.
     pub members: HashMap<String, HashSet<String>>,
     pub threads: HashMap<String, ThreadInfo>,
+    /// Chats proven end-to-end encrypted: an E2EE message arrived in them, or the server
+    /// lists encrypted devices for the other person.
+    pub e2ee_ready: HashSet<String>,
+    /// The encrypted link is logged in.
+    pub e2ee_up: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -233,8 +238,20 @@ impl Directory {
             is_group,
             e2ee: encrypted,
             muted_until_ms: t.muted_until_ms,
-            capabilities: capabilities(encrypted),
+            capabilities: self.capabilities_for(key, encrypted),
         })
+    }
+
+    /// An encrypted 1:1 chat can take text only once it is proven encrypted and the encrypted
+    /// link is up; until then, as before, nothing can be sent to it from here.
+    fn capabilities_for(&self, key: &str, encrypted: bool) -> WireCapabilities {
+        let sendable = encrypted && self.e2ee_up && self.e2ee_ready.contains(key);
+        WireCapabilities {
+            send_text: !encrypted || sendable,
+            open_marks_read: !encrypted || sendable,
+            react: !encrypted || sendable,
+            ..capabilities(encrypted)
+        }
     }
 
     /// Counts for the connector log: no names, keys or content.
@@ -281,6 +298,25 @@ impl Directory {
                 sync_group,
                 title: None,
                 is_group: false,
+                last_activity_ms: ts_ms,
+                muted_until_ms: 0,
+            },
+        );
+        true
+    }
+
+    /// A thread first seen through an encrypted message: listed as encrypted.
+    pub fn ensure_e2ee_thread(&mut self, key: &str, is_group: bool, ts_ms: i64) -> bool {
+        if self.threads.contains_key(key) {
+            return false;
+        }
+        self.threads.insert(
+            key.to_owned(),
+            ThreadInfo {
+                key: key.to_owned(),
+                sync_group: ENCRYPTED,
+                title: None,
+                is_group,
                 last_activity_ms: ts_ms,
                 muted_until_ms: 0,
             },

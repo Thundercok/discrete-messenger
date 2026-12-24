@@ -18,7 +18,7 @@ import {
 
 export const KEY_STORAGE_KEY = 'dm.key';
 export const NO_KEY_ERROR =
-  'open the link printed by ./discrete-messenger web';
+  'open the link printed by ./discreet-messenger web';
 
 export interface SocketLike {
   readonly readyState: number;

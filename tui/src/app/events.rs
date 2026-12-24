@@ -41,7 +41,7 @@ impl App {
         } else if d
             .store
             .conversation(&id)
-            .is_some_and(|c| c.end_to_end_encrypted)
+            .is_some_and(|c| c.end_to_end_encrypted && !c.capabilities.full_history)
         {
             self.status = E2EE_STATUS.into();
         } else if self.status == E2EE_STATUS {
@@ -289,7 +289,7 @@ pub(crate) fn connection_text(p: Platform, s: &ConnectionStatus) -> String {
                 Platform::Messenger => "login --replace".to_string(),
                 _ => format!("login {} --replace", p.name()),
             };
-            format!("{l} needs you to sign in: quit, run `./discrete-messenger {login}`, then start again")
+            format!("{l} needs you to sign in: quit, run `./discreet-messenger {login}`, then start again")
         }
         ConnectionStatus::Failed(why) => format!("{l}: {why}"),
     }

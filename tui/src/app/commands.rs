@@ -88,7 +88,7 @@ impl App {
         self.status = match cmd {
             // Never echo what follows /login: it may be a cookie someone pasted.
             "/login" => "Direct mode signs in outside the chat: quit, run \
-                         `./discrete-messenger login --replace`, then start again"
+                         `./discreet-messenger login --replace`, then start again"
                 .into(),
             "/o" | "/open" | "/img" | "/s" | "/save" => {
                 let open = matches!(cmd, "/o" | "/open" | "/img");

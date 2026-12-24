@@ -258,6 +258,10 @@ pub enum WireCommand {
         conversation: String,
         up_to_ms: i64,
     },
+    Typing {
+        conversation: String,
+        typing: bool,
+    },
     Mute {
         conversation: String,
         until_ms: i64,
@@ -430,6 +434,7 @@ pub fn command_name(cmd: &Command) -> &'static str {
         Command::DeleteForMe { .. } => "delete_for_me",
         Command::MarkRead { .. } => "mark_read",
         Command::Mute { .. } => "mute",
+        Command::Typing { .. } => "typing",
     }
 }
 
@@ -511,6 +516,13 @@ pub fn command_to_wire(cmd: Command) -> WireCommand {
             conversation: conversation.0,
             until_ms,
         },
+        Command::Typing {
+            conversation,
+            typing,
+        } => WireCommand::Typing {
+            conversation: conversation.0,
+            typing,
+        },
     }
 }
 
@@ -591,10 +603,17 @@ impl Decoder {
                 status,
                 attempt,
                 detail,
-            } => ConnectorEvent::Status {
-                account,
-                status: status_from_wire(status, attempt, detail),
-            },
+            } => {
+                let note = match status {
+                    WireStatus::Connected => detail.clone().filter(|d| !d.trim().is_empty()),
+                    _ => None,
+                };
+                ConnectorEvent::Status {
+                    account,
+                    status: status_from_wire(status, attempt, detail),
+                    note,
+                }
+            }
             WireEvent::Conversations { conversations } => ConnectorEvent::Conversations {
                 conversations: conversations
                     .into_iter()
@@ -861,6 +880,10 @@ mod tests {
                 conversation: c(),
                 until_ms: 0,
             },
+            Command::Typing {
+                conversation: c(),
+                typing: true,
+            },
         ];
         for cmd in all {
             let name = command_name(&cmd);
@@ -898,7 +921,7 @@ mod tests {
                 ..
             })
         ));
-        let n = events.len();
+        let n = events.len() - 1;
         let HostEvent::Event(ConnectorEvent::Received(edited)) = &events[n - 7] else {
             panic!("{:?}", events[n - 7]);
         };
@@ -919,8 +942,12 @@ mod tests {
             matches!(&events[n - 2], HostEvent::Event(ConnectorEvent::Typing { sender, typing: true, .. }) if sender == "200")
         );
         assert!(
-            matches!(events.last(), Some(HostEvent::Event(ConnectorEvent::ActionFailed { action, message, .. }))
+            matches!(&events[n - 1], HostEvent::Event(ConnectorEvent::ActionFailed { action, message, .. })
             if action == "edit" && message.0 == "mid.4")
+        );
+        assert!(
+            matches!(events.last(), Some(HostEvent::Event(ConnectorEvent::Status { status: ConnectionStatus::Connected, note: Some(t), .. }))
+            if t == "encrypted chats reconnecting…")
         );
     }
 
@@ -1025,6 +1052,30 @@ mod tests {
             messages[2].content,
             MessageContent::Unsupported("poll".into())
         );
+    }
+
+    #[test]
+    fn a_connected_status_with_detail_carries_the_note() {
+        let evs = decoded(&[
+            HELLO,
+            r#"{"v":1,"event":"status","status":"connected","detail":"x"}"#,
+            r#"{"v":1,"event":"status","status":"connected"}"#,
+            r#"{"v":1,"event":"status","status":"connected","detail":"  "}"#,
+            r#"{"v":1,"event":"status","status":"reconnecting","attempt":1,"detail":"y"}"#,
+        ]);
+        let notes: Vec<(ConnectionStatus, Option<String>)> = evs[1..]
+            .iter()
+            .map(|e| match e {
+                HostEvent::Event(ConnectorEvent::Status { status, note, .. }) => {
+                    (status.clone(), note.clone())
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(notes[0], (ConnectionStatus::Connected, Some("x".into())));
+        assert_eq!(notes[1], (ConnectionStatus::Connected, None));
+        assert_eq!(notes[2], (ConnectionStatus::Connected, None));
+        assert_eq!(notes[3].1, None, "only a connected status carries a note");
     }
 
     #[test]

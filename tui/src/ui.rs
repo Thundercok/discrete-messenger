@@ -384,7 +384,7 @@ fn draw_inline_header(f: &mut Frame, app: &App, area: Rect) {
 
     let (badge_spans, raw_name) = match app.selected_room() {
         Some(r) => (badge(app, r.source), r.name.as_str()),
-        None => (vec![], "discrete-messenger"),
+        None => (vec![], "discreet-messenger"),
     };
     let badge_w = badge_spans.iter().map(|s| cols(&s.content)).sum::<usize>();
     let left_overhead = 2 + badge_w + 1;
@@ -703,8 +703,12 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
     let mut terminal = new_inline_terminal(app.inline_lines)?;
 
     let mut redraw = Redraw::new();
+    let mut keyed = false;
     let exit = loop {
         let changed = app.handle_events();
+        if std::mem::take(&mut keyed) {
+            app.sync_typing(Instant::now());
+        }
         ring_if_owed(app);
         if let Some(rid) = &app.current_room {
             app.unread.remove(rid);
@@ -827,6 +831,7 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
         if event::poll(Duration::from_millis(80))? {
             redraw.pending = true;
             let ev = event::read()?;
+            keyed |= matches!(ev, Event::Key(_) | Event::Paste(_));
             match ev {
                 Event::FocusGained => app.focused = true,
                 Event::FocusLost => app.focused = false,
@@ -1335,8 +1340,12 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
     let mut terminal = Terminal::new(backend)?;
 
     let mut redraw = Redraw::new();
+    let mut keyed = false;
     let exit = loop {
         let changed = app.handle_events();
+        if std::mem::take(&mut keyed) {
+            app.sync_typing(Instant::now());
+        }
         ring_if_owed(app);
         if redraw.due(changed, Instant::now()) {
             terminal.draw(|f| draw_fullscreen(f, app))?;
@@ -1345,6 +1354,7 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
         if event::poll(Duration::from_millis(80))? {
             redraw.pending = true;
             let ev = event::read()?;
+            keyed |= matches!(ev, Event::Key(_) | Event::Paste(_));
             match ev {
                 Event::FocusGained => app.focused = true,
                 Event::FocusLost => app.focused = false,

@@ -105,6 +105,8 @@ pub struct Direct {
     restarts: u32,
     restart_at: Option<Instant>,
     last_status: Option<ConnectionStatus>,
+    /// The last status's note: what is still off on this account, such as encrypted chats.
+    pub notice: Option<String>,
     /// The connection was down since the last `Connected`: cached chats may have gaps.
     was_down: bool,
     /// Newest time each chat was marked read on the server up to.
@@ -112,6 +114,8 @@ pub struct Direct {
     read_receipts: bool,
     /// What the running connector said it understands; empty: it did not say.
     connector_commands: Vec<String>,
+    /// The chat last told this account is typing, and when.
+    typing_sent: Option<(ConversationId, Instant)>,
 }
 
 /// What a refused command says when the connector did not list it among what it can do.
@@ -127,7 +131,7 @@ fn not_supported(platform: Platform, cmd: &Command) -> String {
     )
 }
 
-/// The log of `platform`'s connector: `$XDG_STATE_HOME/discrete-messenger/<name>-connector.log`,
+/// The log of `platform`'s connector: `$XDG_STATE_HOME/discreet-messenger/<name>-connector.log`,
 /// else under `~/.local/state`. For Messenger, `$DM_CONNECTOR_LOG` comes first.
 pub fn log_path(platform: Platform) -> Option<PathBuf> {
     // Tests must not read (or report) the user's real log.
@@ -143,13 +147,13 @@ pub fn log_path(platform: Platform) -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
     Some(base.join(format!(
-        "discrete-messenger/{}-connector.log",
+        "discreet-messenger/{}-connector.log",
         platform.name()
     )))
 }
 
-/// `$DM_PINS`, else `$XDG_CONFIG_HOME/discrete-messenger/pins.json`, else
-/// `~/.config/discrete-messenger/pins.json`: the ids of pinned chats, nothing else.
+/// `$DM_PINS`, else `$XDG_CONFIG_HOME/discreet-messenger/pins.json`, else
+/// `~/.config/discreet-messenger/pins.json`: the ids of pinned chats, nothing else.
 pub fn pins_path() -> Option<PathBuf> {
     // Tests must not read or write the user's real pins.
     if cfg!(test) {
@@ -161,7 +165,7 @@ pub fn pins_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("discrete-messenger/pins.json"))
+    Some(base.join("discreet-messenger/pins.json"))
 }
 
 /// Pinned chats as room ids (`messenger:123`); a missing or unreadable file is no pins. A
@@ -260,10 +264,12 @@ impl Direct {
             restarts: 0,
             restart_at: None,
             last_status: None,
+            notice: None,
             was_down: false,
             read_marks: HashMap::new(),
             read_receipts: crate::settings::var("READ_RECEIPTS").is_none_or(|v| v != "0"),
             connector_commands: Vec::new(),
+            typing_sent: None,
         }
     }
 
@@ -316,6 +322,44 @@ impl Direct {
         self.was_down = false;
         self.read_marks.clear();
         self.connector_commands.clear();
+        self.typing_sent = None;
+    }
+
+    /// Tells the connector this account is typing in `active` (the chat whose input holds
+    /// text), again every few seconds while it is called, and that it stopped in the chat
+    /// told before once that is no longer `active`. Only to a connector that lists
+    /// `typing`, in a chat that can be sent to, and not with `DM_READ_RECEIPTS=0`.
+    pub fn sync_typing(&mut self, active: Option<&ConversationId>, now: Instant) {
+        const AGAIN: Duration = Duration::from_secs(3);
+        let stopped = match &self.typing_sent {
+            Some((told, _)) if Some(told) != active => Some(told.clone()),
+            _ => None,
+        };
+        if let Some(conversation) = stopped {
+            self.typing_sent = None;
+            self.send(Command::Typing {
+                conversation,
+                typing: false,
+            });
+        }
+        let Some(id) = active else { return };
+        let allowed = self.read_receipts
+            && self.connector_commands.iter().any(|c| c == "typing")
+            && self
+                .store
+                .conversation(id)
+                .is_some_and(|c| c.capabilities.send_text);
+        let due = self
+            .typing_sent
+            .as_ref()
+            .is_none_or(|(_, at)| now.saturating_duration_since(*at) >= AGAIN);
+        if allowed && due && self.host.is_some() {
+            self.typing_sent = Some((id.clone(), now));
+            self.send(Command::Typing {
+                conversation: id.clone(),
+                typing: true,
+            });
+        }
     }
 
     /// Marks the shown chat read on the server up to its newest message, once per newer
@@ -470,7 +514,8 @@ impl Direct {
             HostEvent::Event(ev) => {
                 let mut refresh = None;
                 let app = match &ev {
-                    ConnectorEvent::Status { status, .. } => {
+                    ConnectorEvent::Status { status, note, .. } => {
+                        self.notice = note.clone();
                         match status {
                             ConnectionStatus::Reconnecting { .. }
                             | ConnectionStatus::Disconnected => self.was_down = true,
@@ -812,12 +857,17 @@ impl Direct {
         else {
             return Err("not an action on a chat".into());
         };
-        if self
+        let caps = self
             .store
             .conversation(conversation)
-            .is_some_and(|c| c.end_to_end_encrypted)
-        {
-            return Err("end-to-end encrypted chats are read-only in direct mode for now".into());
+            .map(|c| c.capabilities);
+        let allowed = match &cmd {
+            Command::React { .. } => caps.is_none_or(|c| c.react),
+            Command::Edit { .. } | Command::Unsend { .. } => caps.is_none_or(|c| c.send_text),
+            _ => true,
+        };
+        if !allowed {
+            return Err(self.read_only_why());
         }
         if self.host.is_none() {
             return Err("the connector is not running".into());
@@ -829,6 +879,14 @@ impl Direct {
             None => Ok(()),
             Some(_) => Err("the connector is not running".into()),
         }
+    }
+
+    /// Why an action is refused in a chat whose capabilities rule it out: the connector's
+    /// notice when it gave one.
+    fn read_only_why(&self) -> String {
+        self.notice
+            .clone()
+            .unwrap_or_else(|| "this chat is read-only here".into())
     }
 
     /// False only when the connector listed its commands and this one is not among them.
@@ -854,10 +912,6 @@ impl Direct {
             display_name: "me".into(),
         };
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let e2ee = self
-            .store
-            .conversation(id)
-            .is_some_and(|c| c.end_to_end_encrypted);
         let (cmd, _) = self
             .store
             .send_reply(
@@ -869,12 +923,7 @@ impl Direct {
                 Instant::now(),
             )
             .map_err(|e| match e {
-                crate::aio_core::CoreError::NotSupported(_) if e2ee => {
-                    "end-to-end encrypted chats are read-only in direct mode for now; \
-                     reply from the Messenger app"
-                        .to_string()
-                }
-                crate::aio_core::CoreError::NotSupported(why) => why.to_string(),
+                crate::aio_core::CoreError::NotSupported(_) => self.read_only_why(),
                 e => format!("{e:?}"),
             })?;
         let Command::Send { local, .. } = &cmd else {
@@ -1037,6 +1086,7 @@ pub fn unsupported_label(kind: &str) -> String {
     match kind {
         "share" => "[a shared post or link: open Messenger to see it]".into(),
         "sticker" => "[a sticker]".into(),
+        "undecryptable" => "[Couldn't show this message]".into(),
         "no_text" => {
             "[no text: a call, poll or other item this app cannot show yet; open Messenger]".into()
         }
@@ -1326,6 +1376,7 @@ mod tests {
             ConnectorEvent::Status {
                 account: AccountId("100".into()),
                 status: ConnectionStatus::Connected,
+                note: None,
             },
         );
         ev(
@@ -1632,6 +1683,7 @@ mod tests {
             ConnectorEvent::Status {
                 account: AccountId("100".into()),
                 status: ConnectionStatus::AuthExpired,
+                note: None,
             },
         );
         tx.send((Instant::now(), HostEvent::Exited { code: Some(0) }))
@@ -1947,5 +1999,153 @@ mod tests {
         assert!(matches!(msgs[0].delivery, Delivery::Failed(_)));
         drop(d);
         let _ = std::fs::remove_file(file);
+    }
+
+    /// Chat 1 as end-to-end encrypted, with these capabilities.
+    fn encrypted(d: &mut Direct, caps: Capabilities) {
+        d.store.apply(
+            ConnectorEvent::Conversations {
+                account: AccountId("100".into()),
+                conversations: vec![Conversation {
+                    end_to_end_encrypted: true,
+                    ..conv("1", caps)
+                }],
+            },
+            Instant::now(),
+        );
+    }
+
+    #[test]
+    fn a_sendable_encrypted_chat_takes_text_reactions_and_edits() {
+        let (mut d, file) = recording("e2ee-sendable");
+        let chat = ConversationId("1".into());
+        encrypted(&mut d, Capabilities::FULL);
+        receive(&mut d, "theirs", false, 1);
+        receive(&mut d, "mine", true, 2);
+        d.send_text(&chat, "hi".into()).unwrap();
+        d.react_to(&chat, &MessageId("theirs".into()), "❤").unwrap();
+        d.edit(&chat, &MessageId("mine".into()), "fixed").unwrap();
+        drop(d);
+        let lines = std::fs::read_to_string(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
+        for cmd in ["\"send\"", "\"react\"", "\"edit\""] {
+            assert!(lines.contains(cmd), "{cmd} missing: {lines}");
+        }
+    }
+
+    #[test]
+    fn a_read_only_encrypted_chat_still_refuses() {
+        let (mut d, file) = recording("e2ee-read-only");
+        let chat = ConversationId("1".into());
+        let caps = Capabilities {
+            send_text: false,
+            react: false,
+            ..Capabilities::FULL
+        };
+        encrypted(&mut d, caps);
+        receive(&mut d, "theirs", false, 1);
+        receive(&mut d, "mine", true, 2);
+        assert!(d.send_text(&chat, "hi".into()).is_err());
+        let refused = "this chat is read-only here";
+        assert_eq!(
+            d.react_to(&chat, &MessageId("theirs".into()), "❤")
+                .unwrap_err(),
+            refused
+        );
+        assert_eq!(
+            d.edit(&chat, &MessageId("mine".into()), "x").unwrap_err(),
+            refused
+        );
+        assert_eq!(
+            d.unsend(&chat, MessageId("mine".into())).unwrap_err(),
+            refused
+        );
+        // With the connector's notice, that is the reason given.
+        d.notice = Some("encrypted chats reconnecting…".into());
+        assert_eq!(
+            d.unsend(&chat, MessageId("mine".into())).unwrap_err(),
+            "encrypted chats reconnecting…"
+        );
+        // Sendable text but no reactions: only the reaction is refused.
+        encrypted(
+            &mut d,
+            Capabilities {
+                react: false,
+                ..Capabilities::FULL
+            },
+        );
+        d.notice = None;
+        assert_eq!(
+            d.react_to(&chat, &MessageId("theirs".into()), "❤")
+                .unwrap_err(),
+            refused
+        );
+        d.edit(&chat, &MessageId("mine".into()), "x").unwrap();
+        let got = sent(d, file, "react");
+        assert!(got.is_empty());
+    }
+
+    #[test]
+    fn typing_is_sent_once_per_3_s_and_stops_on_send() {
+        let (mut d, file) = recording("typing");
+        d.connector_commands = vec!["typing".into()];
+        let chat = ConversationId("1".into());
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        d.sync_typing(Some(&chat), at(0));
+        d.sync_typing(Some(&chat), at(1));
+        d.sync_typing(Some(&chat), at(3));
+        // The input emptied (sent or cleared), or another chat opened.
+        d.sync_typing(None, at(4));
+        d.sync_typing(None, at(5));
+        let got: Vec<(String, bool)> = sent(d, file, "typing")
+            .iter()
+            .map(|v| {
+                (
+                    v["conversation"].as_str().unwrap().to_owned(),
+                    v["typing"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        let one = |t| ("1".to_owned(), t);
+        assert_eq!(got, [one(true), one(true), one(false)]);
+    }
+
+    #[test]
+    fn no_typing_when_read_receipts_are_off() {
+        let (mut d, file) = recording("typing-off");
+        let chat = ConversationId("1".into());
+        let now = Instant::now();
+        // A connector that does not list `typing` is never sent it.
+        d.sync_typing(Some(&chat), now);
+        d.connector_commands = vec!["typing".into()];
+        d.read_receipts = false;
+        d.sync_typing(Some(&chat), now);
+        d.sync_typing(None, now);
+        // Nor is a chat that cannot be sent to.
+        d.read_receipts = true;
+        d.store.apply(
+            ConnectorEvent::Conversations {
+                account: AccountId("100".into()),
+                conversations: vec![conv(
+                    "1",
+                    Capabilities {
+                        send_text: false,
+                        ..Capabilities::FULL
+                    },
+                )],
+            },
+            now,
+        );
+        d.sync_typing(Some(&chat), now);
+        assert!(sent(d, file, "typing").is_empty());
+    }
+
+    #[test]
+    fn undecryptable_has_a_label() {
+        assert_eq!(
+            unsupported_label("undecryptable"),
+            "[Couldn't show this message]"
+        );
     }
 }

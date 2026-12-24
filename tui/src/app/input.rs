@@ -57,6 +57,21 @@ impl App {
 
     /// Scrolls toward older messages. At the top of a chat the next older page
     /// is asked for, so reading back needs no `/older`.
+    /// After a key or paste: tells each connector whether this account is typing in the
+    /// open chat (`Direct::sync_typing`). A command being written is not typing.
+    pub fn sync_typing(&mut self, now: std::time::Instant) {
+        let text = self.input.trim();
+        let key = self
+            .current_room
+            .as_deref()
+            .filter(|_| !text.is_empty() && !text.starts_with('/'))
+            .and_then(super::connectors::ChatKey::parse);
+        for (p, d) in &mut self.connectors.list {
+            let active = key.as_ref().filter(|k| k.platform == *p).map(|k| &k.id);
+            d.sync_typing(active, now);
+        }
+    }
+
     pub fn scroll_up(&mut self, n: u16) {
         let max = self.max_scroll.get();
         let at_top = self.scroll_from_bottom >= max;

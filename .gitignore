@@ -29,3 +29,7 @@ web/dist/
 
 # Packaged desktop app
 dist/
+
+# Agent scratch and Office lock files
+.superpowers/
+~$*

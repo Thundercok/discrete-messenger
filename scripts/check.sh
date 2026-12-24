@@ -14,7 +14,7 @@ step "TUI (tui)"
 
 step "launcher syntax"
 if command -v zsh >/dev/null 2>&1; then
-  L="$ROOT/discrete-messenger"
+  L="$ROOT/discreet-messenger"
   # Never the real HOME: the launcher moves settings folders. Cargo and rustup keep theirs.
   export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
   unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME DM_MESSENGER_SESSION AIO_MESSENGER_SESSION \
@@ -25,11 +25,12 @@ if command -v zsh >/dev/null 2>&1; then
   # --help works on a fresh machine: no setup, no build.
   HOME=$(mktemp -d) zsh "$L" --help | grep -q '^usage:'
   HOME=$(mktemp -d) zsh "$L" --help | grep -q -- " -s \[CHAT\]"
+  HOME=$(mktemp -d) zsh "$L" --help | grep -q -- "setup-e2ee"
   # Linked onto PATH, it finds its folder and its hints name the link.
   linkdir=$(mktemp -d); ln -s "$L" "$linkdir/dm"
   (cd / && HOME=$(mktemp -d) PATH="$linkdir:$PATH" dm --help | grep -q '^usage: dm ')
-  (cd / && HOME=$(mktemp -d) PATH="$linkdir:$PATH" dm --version | grep -q '^discrete-messenger ')
-  HOME=$(mktemp -d) zsh "$L" --version | grep -q '^discrete-messenger '
+  (cd / && HOME=$(mktemp -d) PATH="$linkdir:$PATH" dm --version | grep -q '^discreet-messenger ')
+  HOME=$(mktemp -d) zsh "$L" --version | grep -q '^discreet-messenger '
   # doctor reaches its verdict with no session and an empty log (builds the release connector).
   tmp=$(mktemp -d)
   : >"$tmp/connector.log"
@@ -80,10 +81,10 @@ if command -v zsh >/dev/null 2>&1; then
   echo '{"old":1}' >"$h/.config/aio/messenger/session.json"
   chmod 600 "$h/.config/aio/messenger/session.json"
   echo '[]' >"$h/.config/aio/pins.json"
-  new="$h/.config/discrete-messenger/messenger/session.json"
+  new="$h/.config/discreet-messenger/messenger/session.json"
   out=$(HOME="$h" zsh "$L" path 2>"$h/err")
   [ "$out" = "$new" ] || { echo "after migration path printed: $out"; exit 1; }
-  [ -f "$new" ] && [ -f "$h/.config/discrete-messenger/pins.json" ] || { echo "migration lost files"; exit 1; }
+  [ -f "$new" ] && [ -f "$h/.config/discreet-messenger/pins.json" ] || { echo "migration lost files"; exit 1; }
   mode=$(stat -c %a "$new" 2>/dev/null || stat -f %Lp "$new")
   [ "$mode" = 600 ] || { echo "migrated session has mode $mode"; exit 1; }
   [ ! -e "$h/.config/aio" ] && [ ! -e "$h/.local/state/aio" ] || { echo "old dirs left behind"; exit 1; }
@@ -99,14 +100,14 @@ if command -v zsh >/dev/null 2>&1; then
   grep -q "still holds files.*rm -r $h/.config/aio" "$h/err" || { echo "both dirs said: $(cat "$h/err")"; exit 1; }
   # Both present, the new one without a session: the session moves, nothing is overwritten.
   h2=$(mktemp -d)
-  mkdir -p "$h2/.config/aio/messenger" "$h2/.config/discrete-messenger"
+  mkdir -p "$h2/.config/aio/messenger" "$h2/.config/discreet-messenger"
   echo '{"old":1}' >"$h2/.config/aio/messenger/session.json"
   echo '["1"]' >"$h2/.config/aio/pins.json"
-  echo '["messenger:2"]' >"$h2/.config/discrete-messenger/pins.json"
+  echo '["messenger:2"]' >"$h2/.config/discreet-messenger/pins.json"
   out=$(HOME="$h2" zsh "$L" path 2>"$h2/err")
-  grep -q '{"old":1}' "$h2/.config/discrete-messenger/messenger/session.json" 2>/dev/null \
+  grep -q '{"old":1}' "$h2/.config/discreet-messenger/messenger/session.json" 2>/dev/null \
     || { echo "session not moved when both dirs exist: $(cat "$h2/err")"; exit 1; }
-  grep -q 'messenger:2' "$h2/.config/discrete-messenger/pins.json" || { echo "new pins overwritten"; exit 1; }
+  grep -q 'messenger:2' "$h2/.config/discreet-messenger/pins.json" || { echo "new pins overwritten"; exit 1; }
   grep -q 'still holds files' "$h2/err" || { echo "leftover pins not named: $(cat "$h2/err")"; exit 1; }
   # A setting that points into the old folder: that folder stays where it is.
   rm -rf "$h2"; h2=$(mktemp -d)
@@ -116,10 +117,19 @@ if command -v zsh >/dev/null 2>&1; then
   [ -f "$h2/.config/aio/messenger/session.json" ] || { echo "moved a folder a setting points into"; exit 1; }
   grep -q 'points into' "$h2/err" || { echo "setting into old dir said: $(cat "$h2/err")"; exit 1; }
   rm -rf "$h2"
+  # The previous spelling (discrete-messenger) also migrates once cleanly.
+  h3=$(mktemp -d)
+  mkdir -p "$h3/.config/discrete-messenger/messenger"
+  echo '{"prev":1}' >"$h3/.config/discrete-messenger/messenger/session.json"
+  chmod 600 "$h3/.config/discrete-messenger/messenger/session.json"
+  out=$(HOME="$h3" zsh "$L" path 2>"$h3/err")
+  [ "$out" = "$h3/.config/discreet-messenger/messenger/session.json" ] || { echo "discrete migration printed: $out"; exit 1; }
+  [ -f "$h3/.config/discreet-messenger/messenger/session.json" ] && [ ! -e "$h3/.config/discrete-messenger" ] || { echo "discrete migration failed"; exit 1; }
+  rm -rf "$h3"
   # The old name still starts it, and says the new one.
   out=$(HOME="$h" zsh "$ROOT/aio-messenger" --direct path 2>"$h/err")
   [ "$out" = "$new" ] || { echo "aio-messenger path printed: $out"; exit 1; }
-  grep -q 'is now discrete-messenger' "$h/err" || { echo "shim said: $(cat "$h/err")"; exit 1; }
+  grep -q 'is now discreet-messenger' "$h/err" || { echo "shim said: $(cat "$h/err")"; exit 1; }
   rm -rf "$h"
 else
   echo "skipped: zsh not found"

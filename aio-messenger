@@ -1,4 +1,4 @@
 #!/bin/zsh
-# The old name: discrete-messenger was called aio-messenger. Kept so links and habits work.
-echo "aio-messenger is now discrete-messenger" >&2
-exec "${0:A:h}/discrete-messenger" "$@"
+# The old name: discreet-messenger was called aio-messenger. Kept so links and habits work.
+echo "aio-messenger is now discreet-messenger" >&2
+exec "${0:A:h}/discreet-messenger" "$@"

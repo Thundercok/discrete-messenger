@@ -29,15 +29,15 @@ impl PageState {
         match self {
             Self::Active => "signed in: Messenger accepts this session",
             Self::LoginRequired => {
-                "signed out: sign in again with ./discrete-messenger login --replace"
+                "signed out: sign in again with ./discreet-messenger login --replace"
             }
             Self::Checkpoint => {
                 "Meta wants a confirmation: open messenger.com in a browser, confirm, then \
-                 sign in again with ./discrete-messenger login --replace"
+                 sign in again with ./discreet-messenger login --replace"
             }
             Self::Blocked => "Meta refused the request for now: try again later",
             Self::Unknown => {
-                "Messenger's page was not recognised: run ./discrete-messenger doctor and \
+                "Messenger's page was not recognised: run ./discreet-messenger doctor and \
                  include its output in a bug report"
             }
         }
@@ -62,6 +62,13 @@ pub fn classify(url: &str, body: &str) -> PageState {
     }
 }
 
+pub struct Home {
+    pub state: PageState,
+    pub config: Option<page::PageConfig>,
+    pub e2ee: Option<crate::e2ee::auth::E2eeAuth>,
+}
+
+#[derive(Clone)]
 pub struct Web {
     http: reqwest::Client,
 }
@@ -81,8 +88,8 @@ impl Web {
         jar.header(HOST, "/", Utc::now())
     }
 
-    /// The page, its state, and its config when signed in.
-    pub async fn home(&self, jar: &Jar) -> Result<(PageState, Option<page::PageConfig>)> {
+    /// The page, its state, its config when signed in, and what the encrypted link needs.
+    pub async fn home(&self, jar: &Jar) -> Result<Home> {
         let response = self
             .http
             .get(HOME)
@@ -101,11 +108,18 @@ impl Web {
             .await
             .map_err(|e| anyhow::anyhow!("reading messenger.com: {}", short(&e)))?;
         let state = classify(&url, &body);
-        let config = match state {
-            PageState::Active | PageState::Unknown => page::scrape(&body).ok(),
-            _ => None,
+        let (config, e2ee) = match state {
+            PageState::Active | PageState::Unknown => (
+                page::scrape(&body).ok(),
+                crate::e2ee::auth::from_page(&body),
+            ),
+            _ => (None, None),
         };
-        Ok((state, config))
+        Ok(Home {
+            state,
+            config,
+            e2ee,
+        })
     }
 
     pub async fn snapshot(
@@ -183,7 +197,7 @@ mod tests {
         assert!(
             PageState::LoginRequired
                 .explain()
-                .contains("discrete-messenger login --replace")
+                .contains("discreet-messenger login --replace")
         );
     }
 

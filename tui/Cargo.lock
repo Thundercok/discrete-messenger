@@ -273,7 +273,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "discrete-messenger-tui"
+name = "discreet-messenger-tui"
 version = "0.1.0"
 dependencies = [
  "chrono",

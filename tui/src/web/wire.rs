@@ -54,6 +54,12 @@ pub enum ClientMsg {
     MarkRead {
         chat: String,
     },
+    /// The person started (`true`, again every few seconds while it lasts) or stopped
+    /// typing in `chat`.
+    Typing {
+        chat: String,
+        typing: bool,
+    },
     LoadOlder {
         chat: String,
     },
@@ -67,6 +73,8 @@ pub enum ClientMsg {
     Reconnect,
     Login,
     Logout,
+    /// Registers this app as an encrypted-chat device (`<connector> setup-e2ee`).
+    SetupEncryption,
 }
 
 impl ClientMsg {
@@ -97,6 +105,7 @@ impl ClientMsg {
             ClientMsg::DeleteForMe { .. } => "delete_for_me",
             ClientMsg::Mute { .. } => "mute",
             ClientMsg::MarkRead { .. } => "mark_read",
+            ClientMsg::Typing { .. } => "typing",
             ClientMsg::LoadOlder { .. } => "load_older",
             ClientMsg::LoadMoreChats => "load_more_chats",
             ClientMsg::Pin { .. } => "pin",
@@ -104,6 +113,7 @@ impl ClientMsg {
             ClientMsg::Reconnect => "reconnect",
             ClientMsg::Login => "login",
             ClientMsg::Logout => "logout",
+            ClientMsg::SetupEncryption => "setup_encryption",
         }
     }
 }
