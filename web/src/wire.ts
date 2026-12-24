@@ -96,7 +96,9 @@ export type ClientMsg =
   | { type: 'unpin'; chat: string }
   | { type: 'reconnect' }
   | { type: 'login' }
-  | { type: 'logout' };
+  | { type: 'logout' }
+  | { type: 'typing'; chat: string; typing: boolean }
+  | { type: 'setup_encryption' };
 
 export type ServerMsg =
   | {
@@ -143,9 +145,16 @@ export interface BridgeState {
   connectionState: ConnectionState;
   statusCode?: WireCode;
   statusText?: string;
+  linkNote: string | null;
   lastErrors: BackendErrorEntry[];
   replaced: boolean;
 }
+
+export const UNDECRYPTABLE_TEXT =
+  "Waiting for this message… it appears when the sender's phone resends it";
+export const UNSENT_TEXT = 'Message unsent';
+export const E2EE_UNCONFIRMED_REASON =
+  'Encrypted chat. Not confirmed yet: open it again in a moment, or set up encrypted chats in Settings.';
 
 const MAX_ERRORS = 20;
 
@@ -159,6 +168,7 @@ export function emptyBridgeState(): BridgeState {
     hasMoreChats: false,
     wireConnection: 'connecting',
     connectionState: 'reconnecting',
+    linkNote: null,
     lastErrors: [],
     replaced: false,
   };
@@ -187,10 +197,11 @@ export function mapWireChat(wc: WireChat, prev?: Chat): Chat {
     unreadCount: wc.unread,
     pinned: wc.pinned,
     mutedUntil: wc.muted_until_ms > 0 ? wc.muted_until_ms : null,
+    e2ee: wc.e2ee,
     e2eeReadOnly: !wc.can_send,
     e2eeReason: !wc.can_send
       ? wc.e2ee
-        ? "Encrypted chat. Sending here isn't set up yet."
+        ? E2EE_UNCONFIRMED_REASON
         : 'This chat is read-only.'
       : undefined,
     typingUserIds: prev?.typingUserIds ?? [],
@@ -232,6 +243,22 @@ function groupReactions(
   }));
 }
 
+function mapWireMsgContent(wm: WireMsg): {
+  text: string;
+  unsent?: boolean;
+  undecryptable?: boolean;
+} {
+  if (wm.kind === 'unsupported') {
+    if (wm.text === '[undecryptable]') {
+      return { text: UNDECRYPTABLE_TEXT, undecryptable: true };
+    }
+    if (wm.text === '[unsent]') {
+      return { text: UNSENT_TEXT, unsent: true };
+    }
+  }
+  return { text: wm.text };
+}
+
 function mapWireMsg(
   chatId: string,
   wm: WireMsg,
@@ -248,9 +275,10 @@ function mapWireMsg(
   if (wm.reply_to) {
     const target = allLoaded.find((m) => m.id === wm.reply_to);
     if (target) {
+      const targetContent = mapWireMsgContent(target);
       replyToSnapshot = {
         senderId: target.from_me ? selfId : target.sender_id,
-        text: target.text,
+        text: targetContent.text,
       };
     }
   }
@@ -260,15 +288,19 @@ function mapWireMsg(
     return found ? found.id : name;
   });
 
+  const content = mapWireMsgContent(wm);
+
   return {
     id: wm.id,
     chatId,
     senderId,
     timestamp: wm.ts_ms,
-    text: wm.text,
+    text: content.text,
     status: wm.delivery,
     error: wm.error,
     editedAt: wm.edited ? wm.ts_ms : undefined,
+    unsent: content.unsent,
+    undecryptable: content.undecryptable,
     replyToId: wm.reply_to,
     replyToSnapshot,
     reactions: groupReactions(wm.reactions, selfId),
@@ -345,6 +377,7 @@ export function applyServerMsg(
         hasMoreChats: msg.has_more_chats,
         wireConnection: msg.connection,
         connectionState: mapWireConn(msg.connection),
+        linkNote: msg.connection === 'connected' ? state.linkNote : null,
       };
     }
 
@@ -449,12 +482,22 @@ export function applyServerMsg(
     }
 
     case 'status': {
-      const lastErrors =
-        msg.text
+      const text = msg.text && msg.text.length > 0 ? msg.text : undefined;
+      const isConnected = msg.connection === 'connected';
+      const linkNote = isConnected && text ? text : null;
+      const lastErrors = isConnected
+        ? msg.code
           ? pushError(state.lastErrors, {
               ts: now,
               code: msg.code,
-              text: msg.text,
+              text: text ?? msg.code,
+            })
+          : state.lastErrors
+        : text
+          ? pushError(state.lastErrors, {
+              ts: now,
+              code: msg.code,
+              text,
             })
           : msg.code
             ? pushError(state.lastErrors, {
@@ -468,7 +511,8 @@ export function applyServerMsg(
         wireConnection: msg.connection,
         connectionState: mapWireConn(msg.connection),
         statusCode: msg.code,
-        statusText: msg.text,
+        statusText: text,
+        linkNote,
         lastErrors,
       };
     }
@@ -479,6 +523,7 @@ export function applyServerMsg(
         code: msg.code,
         text: msg.text,
         chat: msg.chat,
+        local: msg.local,
       });
       let messagesByChat = state.messagesByChat;
       const list = msg.chat ? state.messagesByChat[msg.chat] : undefined;
@@ -511,6 +556,7 @@ export function applyServerMsg(
         wireConnection: 'offline',
         connectionState: 'disconnected',
         statusText: 'replaced',
+        linkNote: null,
         lastErrors: pushError(state.lastErrors, {
           ts: now,
           code: 'offline',

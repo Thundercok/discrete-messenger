@@ -24,7 +24,6 @@ import {
   DISGUISE_HEADER,
   DISGUISE_TITLE,
   isImeKey,
-  newErrorNotice,
   sheetStatus,
   initialView,
   loadSettings,
@@ -186,6 +185,14 @@ export function App() {
   const [locked, setLocked] = useState(false);
   const [lockReason, setLockReason] = useState('Locked manually.');
 
+  // E2EE setup & logout states
+  const [setupPending, setSetupPending] = useState(false);
+  const [setupSawStatus, setSetupSawStatus] = useState(false);
+  const [setupError, setSetupError] = useState<string | null>(null);
+  const [setupDone, setSetupDone] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
+
   // Persist settings and view
   useEffect(() => {
     saveSettings(
@@ -249,17 +256,103 @@ export function App() {
 
   useEffect(() => {
     if (!sheetNotice) return;
-    const t = setTimeout(() => setSheetNotice(null), 3500);
+    const t = setTimeout(() => setSheetNotice(null), 6000);
     return () => clearTimeout(t);
   }, [sheetNotice]);
 
-  // A refusal or failure is otherwise silent in the sheet: flash it in neutral words
+  // Track E2EE setup progress & completion from status frames
+  useEffect(() => {
+    if (!setupPending) return;
+    if (
+      snapshot.statusText === 'Setting up encrypted chats' ||
+      snapshot.connectionState === 'reconnecting'
+    ) {
+      if (!setupSawStatus) setSetupSawStatus(true);
+      return;
+    }
+    if (
+      setupSawStatus &&
+      snapshot.connectionState === 'connected' &&
+      snapshot.statusText !== 'Setting up encrypted chats'
+    ) {
+      setSetupPending(false);
+      setSetupSawStatus(false);
+      setSetupError(null);
+      setSetupDone(true);
+    }
+  }, [
+    setupPending,
+    setupSawStatus,
+    snapshot.connectionState,
+    snapshot.statusText,
+  ]);
+
+  // Complete logout once the bridge transitions to signed_out
+  useEffect(() => {
+    if (signingOut && snapshot.connectionState === 'signed_out') {
+      setSigningOut(false);
+      setLogoutError(null);
+      setSettingsOpen(false);
+      setActiveChatId('');
+      setSheetEditing(null);
+      setSheetReplyToId(null);
+      flashSheetNotice('Signed out');
+    }
+  }, [signingOut, snapshot.connectionState, flashSheetNotice]);
+
+  // Route bridge errors to row failures, modal/logout notices, or unchanged toasts / status-bar messages
   const lastErrorRef = useRef(snapshot.lastErrors?.at(-1));
+  const settingsOpenRef = useRef(settingsOpen);
+  settingsOpenRef.current = settingsOpen;
+  const setupPendingRef = useRef(setupPending);
+  setupPendingRef.current = setupPending;
+  const signingOutRef = useRef(signingOut);
+  signingOutRef.current = signingOut;
+
   useEffect(() => {
     const errors = snapshot.lastErrors ?? [];
-    const notice = newErrorNotice(lastErrorRef.current, errors);
+    const prev = lastErrorRef.current;
+    const fresh = errors.slice(prev ? errors.indexOf(prev) + 1 : 0);
     lastErrorRef.current = errors.at(-1);
-    if (notice && !snapshot.replaced) flashSheetNotice(notice);
+    if (fresh.length === 0 || snapshot.replaced) return;
+
+    for (const err of fresh) {
+      if (!err.code) continue;
+      if (signingOutRef.current && err.code === 'action_failed') {
+        setSigningOut(false);
+        setLogoutError(err.text);
+        continue;
+      }
+      if (setupPendingRef.current && err.code === 'action_failed') {
+        setSetupPending(false);
+        setSetupSawStatus(false);
+        setSetupError(err.text);
+        if (!settingsOpenRef.current) {
+          if (disguiseRef.current) {
+            flashSheetNotice(err.text);
+          } else {
+            setCommandOutput({ kind: 'error', lines: [err.text] });
+          }
+        }
+        continue;
+      }
+      if (
+        err.code === 'refused' ||
+        err.code === 'send_failed' ||
+        err.code === 'action_failed' ||
+        err.code === 'bad_request'
+      ) {
+        if (err.local) {
+          // Row itself is already marked failed with err.text in wire state
+          continue;
+        }
+        if (disguiseRef.current) {
+          flashSheetNotice(err.text);
+        } else {
+          setCommandOutput({ kind: 'error', lines: [err.text] });
+        }
+      }
+    }
   }, [snapshot.lastErrors, snapshot.replaced, flashSheetNotice]);
 
   const lockApp = useCallback(
@@ -458,10 +551,15 @@ export function App() {
   }
 
   const sheetStatusText = sheetStatus(snapshot);
+  const settingUpEncryption =
+    snapshot.statusText === 'Setting up encrypted chats' || setupPending;
+  const connectedStatusNote =
+    snapshot.connectionState === 'connected' ? (snapshot.linkNote ?? null) : null;
 
   const handleSignIn = () => {
     setSignInPromptOpen(false);
     setSettingsOpen(false);
+    setLogoutError(null);
     const sent = backend.login();
     if (sent) {
       flashSheetNotice('Waiting for sign-in window…');
@@ -471,12 +569,35 @@ export function App() {
   };
 
   const handleSignOut = () => {
-    setSettingsOpen(false);
-    setActiveChatId('');
-    setSheetEditing(null);
-    setSheetReplyToId(null);
-    backend.logout();
-    flashSheetNotice('Signed out');
+    if (signingOut) return;
+    setLogoutError(null);
+    const sent = backend.logout();
+    if (sent) {
+      setSigningOut(true);
+    } else {
+      setLogoutError('Not connected to the local bridge.');
+    }
+  };
+
+  const handleSetupEncryption = () => {
+    if (settingUpEncryption) return;
+    setSetupError(null);
+    setSetupDone(false);
+    const sent = backend.setupEncryption();
+    if (sent) {
+      setSetupPending(true);
+      setSetupSawStatus(false);
+    } else {
+      const msg = 'Not connected to the local bridge.';
+      setSetupError(msg);
+      if (!settingsOpen) {
+        if (settings.disguise) {
+          flashSheetNotice(msg);
+        } else {
+          setCommandOutput({ kind: 'error', lines: [msg] });
+        }
+      }
+    }
   };
 
   const handleSheetStatusClick = () => {
@@ -532,6 +653,9 @@ export function App() {
           cover={settings.cover}
           unlockCombo={settings.combo}
           lastErrors={snapshot.lastErrors}
+          signingOut={signingOut}
+          logoutError={logoutError}
+          onDismissLogoutError={() => setLogoutError(null)}
           onSignIn={handleSignIn}
           onSignOut={handleSignOut}
           onToggleDisguise={() =>
@@ -1140,6 +1264,10 @@ export function App() {
       }
 
       case 'delete': {
+        if (activeChat.e2ee) {
+          showError('Delete for me is not available in encrypted chats.');
+          return false;
+        }
         let n = 1;
         if (rest) {
           const parsed = parsePositiveIndex(rest);
@@ -1490,28 +1618,30 @@ export function App() {
       });
     }
 
-    items.push({
-      id: 'delete',
-      label: settings.disguise
-        ? 'Delete for me'
-        : deletePending
-          ? 'Confirm delete'
-          : 'Delete locally',
-      hint: `/delete ${n}`,
-      danger: true,
-      onSelect: () => {
-        if (settings.disguise) {
-          setSheetConfirm({
-            action: 'delete',
-            chatId: chat.id,
-            messageId: msg.id,
-            rowNum: activeMessages.length - n + 2,
-          });
-        } else {
-          requestConfirmedAction('delete', chat, msg, n);
-        }
-      },
-    });
+    if (!chat.e2ee) {
+      items.push({
+        id: 'delete',
+        label: settings.disguise
+          ? 'Delete for me'
+          : deletePending
+            ? 'Confirm delete'
+            : 'Delete locally',
+        hint: `/delete ${n}`,
+        danger: true,
+        onSelect: () => {
+          if (settings.disguise) {
+            setSheetConfirm({
+              action: 'delete',
+              chatId: chat.id,
+              messageId: msg.id,
+              rowNum: activeMessages.length - n + 2,
+            });
+          } else {
+            requestConfirmedAction('delete', chat, msg, n);
+          }
+        },
+      });
+    }
 
     return {
       x: contextMenu.x,
@@ -1644,9 +1774,19 @@ export function App() {
           }}
           loadingOlder={loadingOlder}
           status={sheetStatusText}
+          statusText={connectedStatusNote}
           statusNotice={effectiveNotice}
           onStatusClick={handleSheetStatusClick}
           onSettingsClick={() => setSettingsOpen(true)}
+          onTyping={(chatId, typing) => {
+            backend.setTyping(chatId, typing);
+          }}
+          onSetupEncryption={handleSetupEncryption}
+          settingUpEncryption={settingUpEncryption}
+          signingOut={signingOut}
+          logoutError={logoutError}
+          onRetryLogout={handleSignOut}
+          onDismissLogoutError={() => setLogoutError(null)}
           replyToId={sheetReplyToId}
           onCancelReply={() => setSheetReplyToId(null)}
           savedScrollTop={
@@ -1690,6 +1830,14 @@ export function App() {
           cover={settings.cover}
           unlockCombo={settings.combo}
           lastErrors={snapshot.lastErrors}
+          statusNote={connectedStatusNote}
+          onSetupEncryption={handleSetupEncryption}
+          settingUpEncryption={settingUpEncryption}
+          setupEncryptionError={setupError}
+          setupEncryptionDone={setupDone}
+          signingOut={signingOut}
+          logoutError={logoutError}
+          onDismissLogoutError={() => setLogoutError(null)}
           onSignIn={handleSignIn}
           onSignOut={handleSignOut}
           onToggleDisguise={() =>
@@ -1935,10 +2083,18 @@ export function App() {
         onToggleTheme={() =>
           setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))
         }
+        statusNote={connectedStatusNote}
+        signingOut={signingOut}
+        settingUpEncryption={settingUpEncryption}
+        onSetupEncryption={handleSetupEncryption}
+        onTyping={(chatId, typing) => {
+          backend.setTyping(chatId, typing);
+        }}
       />
 
       {((findResults && activeChat && findResults.chatId === activeChat.id) ||
-        commandOutput) && (
+        commandOutput ||
+        (logoutError && !settingsOpen)) && (
         <div
           className="fixed bottom-16 right-4 z-30 w-full max-w-lg flex flex-col gap-2 pointer-events-none px-2"
           aria-live="polite"
@@ -2012,6 +2168,31 @@ export function App() {
               </button>
             </div>
           )}
+          {logoutError && !settingsOpen && (
+            <div
+              role="alert"
+              className="pointer-events-auto border border-red-300 dark:border-red-800 bg-red-50 text-red-800 dark:bg-[#2a1518] dark:text-red-300 shadow-lg rounded-md px-3 py-2 text-xs flex items-start justify-between gap-3"
+            >
+              <div className="min-w-0 flex-1 break-words">{logoutError}</div>
+              <div className="shrink-0 flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={signingOut}
+                  onClick={handleSignOut}
+                  className="px-2 py-0.5 rounded-sm border border-red-400 dark:border-red-700 hover:bg-red-100 dark:hover:bg-red-900/40 whitespace-nowrap disabled:opacity-50"
+                >
+                  Try again
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLogoutError(null)}
+                  className="px-1 rounded-sm text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 whitespace-nowrap"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -2045,6 +2226,14 @@ export function App() {
         cover={settings.cover}
         unlockCombo={settings.combo}
         lastErrors={snapshot.lastErrors}
+        statusNote={connectedStatusNote}
+        onSetupEncryption={handleSetupEncryption}
+        settingUpEncryption={settingUpEncryption}
+        setupEncryptionError={setupError}
+        setupEncryptionDone={setupDone}
+        signingOut={signingOut}
+        logoutError={logoutError}
+        onDismissLogoutError={() => setLogoutError(null)}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
         onToggleDisguise={() =>

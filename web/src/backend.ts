@@ -1,4 +1,5 @@
 import type {
+  Backend,
   BackendCapabilities,
   BackendListener,
   BackendSnapshot,
@@ -10,9 +11,11 @@ import type {
   Reaction,
 } from './backendTypes';
 import { RealBackend } from './realBackend';
+import { E2EE_UNCONFIRMED_REASON } from './wire';
 
 export type {
   Attachment,
+  Backend,
   BackendCapabilities,
   BackendErrorEntry,
   BackendListener,
@@ -90,6 +93,7 @@ function createSeedData(): {
       unreadCount: 0,
       pinned: true,
       mutedUntil: null,
+      e2ee: false,
       typingUserIds: ['p_lan'],
       hasOlderMessages: true,
       lastActivityAt: now - 3 * MINUTE,
@@ -102,6 +106,7 @@ function createSeedData(): {
       unreadCount: 3,
       pinned: true,
       mutedUntil: null,
+      e2ee: false,
       typingUserIds: [],
       hasOlderMessages: true,
       lastActivityAt: now - 7 * MINUTE,
@@ -114,6 +119,7 @@ function createSeedData(): {
       unreadCount: 1,
       pinned: false,
       mutedUntil: null,
+      e2ee: false,
       typingUserIds: [],
       hasOlderMessages: true,
       lastActivityAt: now - 19 * MINUTE,
@@ -126,6 +132,7 @@ function createSeedData(): {
       unreadCount: 2,
       pinned: false,
       mutedUntil: null,
+      e2ee: false,
       typingUserIds: [],
       hasOlderMessages: true,
       lastActivityAt: now - 34 * MINUTE,
@@ -138,6 +145,7 @@ function createSeedData(): {
       unreadCount: 5,
       pinned: false,
       mutedUntil: Number.MAX_SAFE_INTEGER,
+      e2ee: false,
       typingUserIds: [],
       hasOlderMessages: false,
       lastActivityAt: now - 52 * MINUTE,
@@ -150,9 +158,9 @@ function createSeedData(): {
       unreadCount: 0,
       pinned: false,
       mutedUntil: null,
+      e2ee: true,
       e2eeReadOnly: true,
-      e2eeReason:
-        'End-to-end encrypted chat. Read-only here because local device keys are not available in this client.',
+      e2eeReason: E2EE_UNCONFIRMED_REASON,
       typingUserIds: [],
       hasOlderMessages: false,
       lastActivityAt: now - 2 * HOUR,
@@ -168,6 +176,7 @@ function createSeedData(): {
       unreadCount: 0,
       pinned: false,
       mutedUntil: null,
+      e2ee: false,
       typingUserIds: [],
       hasOlderMessages: false,
       lastActivityAt: now - 4 * HOUR,
@@ -180,6 +189,7 @@ function createSeedData(): {
       unreadCount: 0,
       pinned: false,
       mutedUntil: null,
+      e2ee: false,
       typingUserIds: [],
       hasOlderMessages: false,
       lastActivityAt: now - 6 * HOUR,
@@ -192,6 +202,7 @@ function createSeedData(): {
       unreadCount: 1,
       pinned: false,
       mutedUntil: Number.MAX_SAFE_INTEGER,
+      e2ee: false,
       typingUserIds: [],
       hasOlderMessages: false,
       lastActivityAt: now - 9 * HOUR,
@@ -672,7 +683,7 @@ function createSeedData(): {
   };
 }
 
-class FakeBackend {
+class FakeBackend implements Backend {
   public readonly capabilities: BackendCapabilities = {
     attachments: true,
     stickers: true,
@@ -692,10 +703,13 @@ class FakeBackend {
   private incomingListeners = new Set<IncomingMessageListener>();
   private recentSendTimestamps: number[] = [];
   private connectionState: ConnectionState = 'connected';
+  private statusText: string | undefined = undefined;
+  private linkNote: string | null = null;
   private seq = 1000;
   private typingTimer: ReturnType<typeof setInterval> | null = null;
   private incomingTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private setupTimer: ReturnType<typeof setTimeout> | null = null;
   private typingPhase = 0;
   private incomingIndex = 0;
 
@@ -799,6 +813,8 @@ class FakeBackend {
       messagesByChat: messagesCopy,
       hasMoreChats: this.extraChatsQueue.length > 0,
       connectionState: this.connectionState,
+      statusText: this.statusText,
+      linkNote: this.linkNote,
     };
   }
 
@@ -1359,6 +1375,29 @@ class FakeBackend {
     return true;
   }
 
+  public setupEncryption(): boolean {
+    if (this.setupTimer) clearTimeout(this.setupTimer);
+    this.connectionState = 'reconnecting';
+    this.statusText = 'Setting up encrypted chats';
+    this.linkNote = null;
+    this.emit();
+    this.setupTimer = setTimeout(() => {
+      this.connectionState = 'connected';
+      this.statusText = undefined;
+      this.linkNote = null;
+      this.chats = this.chats.map((c) =>
+        c.e2ee ? { ...c, e2eeReadOnly: false, e2eeReason: undefined } : c,
+      );
+      this.setupTimer = null;
+      this.emit();
+    }, 600);
+    return true;
+  }
+
+  public setTyping(_chatId: string, _typing: boolean): boolean {
+    return true;
+  }
+
   public dispose(): void {
     if (this.typingTimer) {
       clearInterval(this.typingTimer);
@@ -1372,6 +1411,10 @@ class FakeBackend {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    if (this.setupTimer) {
+      clearTimeout(this.setupTimer);
+      this.setupTimer = null;
+    }
   }
 }
 
@@ -1379,6 +1422,4 @@ const isDemo =
   typeof location !== 'undefined' &&
   new URLSearchParams(location.search).has('demo');
 
-export const backend: FakeBackend | RealBackend = isDemo
-  ? new FakeBackend()
-  : new RealBackend();
+export const backend: Backend = isDemo ? new FakeBackend() : new RealBackend();

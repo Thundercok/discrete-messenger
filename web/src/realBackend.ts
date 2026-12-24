@@ -1,4 +1,5 @@
 import type {
+  Backend,
   BackendCapabilities,
   BackendListener,
   BackendSnapshot,
@@ -94,7 +95,7 @@ export interface RealBackendOptions {
   autoConnect?: boolean;
 }
 
-export class RealBackend {
+export class RealBackend implements Backend {
   public readonly capabilities: BackendCapabilities = {
     attachments: false,
     stickers: false,
@@ -194,6 +195,9 @@ export class RealBackend {
         return;
       }
       this.state = applyServerMsg(this.state, parsed);
+      if (parsed.type === 'status' && parsed.connection === 'signed_out') {
+        this.openChatId = null;
+      }
       this.emit();
 
       if (parsed.type === 'incoming') {
@@ -255,6 +259,7 @@ export class RealBackend {
       connectionState: this.state.connectionState,
       statusCode: this.state.statusCode,
       statusText: this.state.statusText,
+      linkNote: this.state.linkNote,
       lastErrors: [...this.state.lastErrors],
       replaced: this.state.replaced,
     };
@@ -486,8 +491,17 @@ export class RealBackend {
 
   public logout(): boolean {
     if (!this.key || this.state.replaced) return false;
-    this.openChatId = null;
     return this.sendFrame({ type: 'logout' });
+  }
+
+  public setupEncryption(): boolean {
+    if (!this.key || this.state.replaced) return false;
+    return this.sendFrame({ type: 'setup_encryption' });
+  }
+
+  public setTyping(chatId: string, typing: boolean): boolean {
+    if (!this.key || this.state.replaced) return false;
+    return this.sendFrame({ type: 'typing', chat: chatId, typing });
   }
 
   public dispose(): void {

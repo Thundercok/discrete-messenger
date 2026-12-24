@@ -313,6 +313,93 @@ describe('applyServerMsg', () => {
     expect(JSON.parse(fake.sent[2])).toEqual({ type: 'logout' });
     backend.dispose();
   });
+
+  it('setupEncryption_and_setTyping_send_wire_commands', () => {
+    const fake = makeFakeSocket();
+    const storage = makeMemoryStorage();
+    storage.setItem(KEY_STORAGE_KEY, 'secret');
+    const backend = new RealBackend({
+      wsUrl: 'ws://127.0.0.1:47913/ws',
+      createSocket: () => fake.socket,
+      keyEnv: {
+        hash: '',
+        search: '',
+        pathname: '/',
+        storage,
+        replaceState: () => {},
+      },
+    });
+    fake.open();
+    expect(backend.setupEncryption()).toBe(true);
+    expect(JSON.parse(fake.sent[1])).toEqual({ type: 'setup_encryption' });
+    expect(backend.setTyping('messenger:1', true)).toBe(true);
+    expect(JSON.parse(fake.sent[2])).toEqual({
+      type: 'typing',
+      chat: 'messenger:1',
+      typing: true,
+    });
+    expect(backend.setTyping('messenger:1', false)).toBe(true);
+    expect(JSON.parse(fake.sent[3])).toEqual({
+      type: 'typing',
+      chat: 'messenger:1',
+      typing: false,
+    });
+    backend.dispose();
+  });
+
+  it('failed_logout_keeps_user_signed_in_until_signed_out_status', () => {
+    const fake = makeFakeSocket();
+    const storage = makeMemoryStorage();
+    storage.setItem(KEY_STORAGE_KEY, 'secret');
+    const backend = new RealBackend({
+      wsUrl: 'ws://127.0.0.1:47913/ws',
+      createSocket: () => fake.socket,
+      keyEnv: {
+        hash: '',
+        search: '',
+        pathname: '/',
+        storage,
+        replaceState: () => {},
+      },
+    });
+    fake.open();
+    fake.receive({
+      type: 'snapshot',
+      self_id: 'me',
+      chats: [
+        {
+          id: 'messenger:1',
+          title: 'Lan',
+          is_group: false,
+          participants: [{ id: 'p1', name: 'Lan' }],
+          last_activity_ms: 1000,
+          unread: 0,
+          muted_until_ms: 0,
+          e2ee: true,
+          can_send: true,
+          pinned: false,
+        },
+      ],
+      pins: [],
+      connection: 'connected',
+      has_more_chats: false,
+    });
+    backend.openChat('messenger:1');
+    expect(backend.logout()).toBe(true);
+
+    fake.receive({
+      type: 'error',
+      code: 'action_failed',
+      text: 'Unlink timed out; try again.',
+    });
+    const snap = backend.getSnapshot();
+    expect(snap.connectionState).toBe('connected');
+    expect(snap.lastErrors?.at(-1)).toMatchObject({
+      code: 'action_failed',
+      text: 'Unlink timed out; try again.',
+    });
+    backend.dispose();
+  });
 });
 
 describe('refused send', () => {

@@ -10,6 +10,7 @@ import {
 } from 'react';
 import type { Chat, Message } from '../backendTypes';
 import { disguiseText } from '../disguise/disguise';
+import { TypingController } from '../utils/typing';
 import { SheetShell, type SheetTabItem } from './SheetShell';
 import { filterRows, messageRows, type Row } from './rows';
 
@@ -47,9 +48,17 @@ export interface ChatSheetProps {
   onLoadOlder: () => void;
   loadingOlder?: boolean;
   status: string;
+  statusText?: string | null;
   statusNotice?: string | null;
   onStatusClick: () => void;
   onSettingsClick: () => void;
+  onTyping?: (chatId: string, typing: boolean) => void;
+  onSetupEncryption?: () => void;
+  settingUpEncryption?: boolean;
+  signingOut?: boolean;
+  logoutError?: string | null;
+  onRetryLogout?: () => void;
+  onDismissLogoutError?: () => void;
   savedScrollTop?: number;
   onScrollTopChange?: (chatId: string, scrollTop: number) => void;
 }
@@ -78,9 +87,17 @@ export function ChatSheet({
   onLoadOlder,
   loadingOlder = false,
   status,
+  statusText,
   statusNotice,
   onStatusClick,
   onSettingsClick,
+  onTyping,
+  onSetupEncryption,
+  settingUpEncryption = false,
+  signingOut = false,
+  logoutError,
+  onRetryLogout,
+  onDismissLogoutError,
   savedScrollTop,
   onScrollTopChange,
 }: ChatSheetProps) {
@@ -119,6 +136,40 @@ export function ChatSheet({
   const draftRowNum = allRows.length + 2;
   const isReadOnlyChat = Boolean(activeChat?.e2eeReadOnly);
   const isEditing = Boolean(editingTarget);
+
+  const onTypingRef = useRef(onTyping);
+  onTypingRef.current = onTyping;
+  const typingCtrl = useMemo(
+    () => new TypingController((chatId, typing) => onTypingRef.current?.(chatId, typing)),
+    [],
+  );
+  const prevReadOnlyRef = useRef<{ chatId: string; readOnly: boolean }>({
+    chatId: activeChat?.id ?? '',
+    readOnly: isReadOnlyChat,
+  });
+
+  useEffect(() => {
+    return () => {
+      typingCtrl.stop();
+    };
+  }, [typingCtrl]);
+
+  useEffect(() => {
+    typingCtrl.onSwitchChat(activeChat?.id ?? null);
+  }, [activeChat?.id, typingCtrl]);
+
+  useEffect(() => {
+    const chatId = activeChat?.id ?? '';
+    const prev = prevReadOnlyRef.current;
+    if (isReadOnlyChat) {
+      typingCtrl.stop();
+    } else if (prev.chatId === chatId && prev.readOnly && !isReadOnlyChat) {
+      requestAnimationFrame(() => {
+        formulaInputRef.current?.focus();
+      });
+    }
+    prevReadOnlyRef.current = { chatId, readOnly: isReadOnlyChat };
+  }, [activeChat?.id, isReadOnlyChat, typingCtrl]);
 
   // Keep active tab visible and focus composer when switching chats
   useEffect(() => {
@@ -231,7 +282,7 @@ export function ChatSheet({
   const formulaPlaceholder = isEditing
     ? `Edit C${editingTarget!.rowNum} (Enter to save, Esc to cancel)`
     : isReadOnlyChat
-      ? 'Not available in this sheet'
+      ? (activeChat?.e2eeReason ?? 'This chat is read-only.')
       : replyToId
         ? 'Type reply (Enter to send, Esc to cancel)…'
         : undefined;
@@ -246,6 +297,7 @@ export function ChatSheet({
     if (!isDraftSelected || isReadOnlyChat || !activeChat) return;
     const trimmed = draft.trim();
     if (!trimmed) return;
+    typingCtrl.onSend();
     onSend(draft, replyToId ?? undefined);
     onDraftChange('');
     onCancelReply?.();
@@ -350,18 +402,50 @@ export function ChatSheet({
     : undefined;
 
   const computedNotice =
+    logoutError ??
+    (signingOut ? 'Signing out…' : null) ??
     statusNotice ??
     (isEditing
       ? `Editing C${editingTarget!.rowNum} — Enter to save, Esc to cancel`
       : replyRowNum
         ? `Replying to R${replyRowNum} — Esc to cancel`
         : isReadOnlyChat
-          ? 'Not available in this sheet'
+          ? (activeChat?.e2eeReason ?? 'This chat is read-only.')
           : typingNames
             ? `Updating: ${typingNames}…`
             : searchQuery.trim()
               ? `Filtered: ${rows.length} of ${allRows.length}`
               : null);
+
+  const showReadOnlySetupAction =
+    !logoutError &&
+    !signingOut &&
+    !statusNotice &&
+    !isEditing &&
+    !replyRowNum &&
+    isReadOnlyChat &&
+    Boolean(activeChat?.e2ee) &&
+    Boolean(onSetupEncryption);
+
+  const statusActionLabel = logoutError
+    ? 'Try again'
+    : showReadOnlySetupAction
+      ? settingUpEncryption
+        ? 'Setting up encrypted chats…'
+        : 'Set up encrypted chats'
+      : undefined;
+  const statusActionDisabled = logoutError
+    ? signingOut
+    : showReadOnlySetupAction
+      ? settingUpEncryption
+      : false;
+  const onStatusAction = logoutError
+    ? onRetryLogout
+    : showReadOnlySetupAction
+      ? onSetupEncryption
+      : undefined;
+  const statusDismissLabel = logoutError ? 'Dismiss' : undefined;
+  const onStatusDismiss = logoutError ? onDismissLogoutError : undefined;
 
   const visibleTabs = tabs.slice(tabOffset, tabOffset + MAX_VISIBLE_TABS);
   const canTabPrev = tabOffset > 0;
@@ -383,10 +467,14 @@ export function ChatSheet({
       onFormulaChange={(val) => {
         if (isEditing || (isDraftSelected && !isReadOnlyChat && activeChat)) {
           onDraftChange(val);
+          if (!isEditing && activeChat) {
+            typingCtrl.onInput(activeChat.id, val, !isReadOnlyChat);
+          }
         }
       }}
       onFormulaEnter={handleFormulaEnter}
       onFormulaEscape={handleFormulaEscape}
+      onFormulaBlur={() => typingCtrl.onBlur()}
       searchValue={searchQuery}
       onSearchChange={setSearchQuery}
       tabs={visibleTabs}
@@ -404,7 +492,13 @@ export function ChatSheet({
       hasMoreTabs={hasMoreTabs || tabs.length > MAX_VISIBLE_TABS}
       onMoreTabs={onMoreTabs}
       status={status}
+      statusText={statusText}
       statusNotice={computedNotice}
+      statusActionLabel={statusActionLabel}
+      statusActionDisabled={statusActionDisabled}
+      onStatusAction={onStatusAction}
+      statusDismissLabel={statusDismissLabel}
+      onStatusDismiss={onStatusDismiss}
       statusRight={`Count: ${rows.length}`}
       onStatusClick={onStatusClick}
       onSettingsClick={onSettingsClick}
@@ -460,17 +554,25 @@ export function ChatSheet({
               >
                 1
               </td>
-              {HEADERS.map((h, idx) => (
-                <td
-                  key={h}
-                  className={`sheet-cell header-row${
-                    selRow === 1 && selCol === idx ? ' selected' : ''
-                  }`}
-                  onClick={() => setSelected({ row: 1, col: idx })}
-                >
-                  {h}
-                </td>
-              ))}
+              {HEADERS.map((h, idx) => {
+                const isEncryptedFromHdr =
+                  idx === 1 && Boolean(activeChat?.e2ee);
+                return (
+                  <td
+                    key={h}
+                    className={`sheet-cell header-row${
+                      selRow === 1 && selCol === idx ? ' selected' : ''
+                    }${isEncryptedFromHdr ? ' comment-corner' : ''}`}
+                    title={isEncryptedFromHdr ? 'Encrypted chat' : undefined}
+                    data-comment={
+                      isEncryptedFromHdr ? 'Encrypted chat' : undefined
+                    }
+                    onClick={() => setSelected({ row: 1, col: idx })}
+                  >
+                    {h}
+                  </td>
+                );
+              })}
             </tr>
 
             {rows.map((row) => {
@@ -541,7 +643,9 @@ export function ChatSheet({
                   <td
                     className={`sheet-cell${rowClass}${
                       selRow === row.n && selCol === 2 ? ' selected' : ''
-                    }${reactionTip ? ' reaction-corner' : ''}`}
+                    }${reactionTip ? ' reaction-corner' : ''}${
+                      row.muted ? ' muted-hint' : ''
+                    }`}
                     title={
                       reactionTip
                         ? `${reactionTip}\n${row.fullText}`

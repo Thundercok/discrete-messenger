@@ -599,7 +599,8 @@
   font-style: italic;
 }
 
-.sheet-cell.reaction-corner::after {
+.sheet-cell.reaction-corner::after,
+.sheet-cell.comment-corner::after {
   content: '';
   position: absolute;
   top: 0;
@@ -779,12 +780,41 @@
   text-decoration: underline;
 }
 
+.sheet-status-text {
+  color: #605e5c;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .sheet-status-notice {
   color: #107c41;
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.sheet-status-action {
+  border: none;
+  background: transparent;
+  color: #107c41;
+  font-size: 11px;
+  padding: 0;
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: underline;
+  flex-shrink: 0;
+}
+
+.sheet-status-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+  text-decoration: none;
+}
+
+.sheet-status-action.subtle {
+  color: #605e5c;
 }
 
 .sheet-dialog-backdrop {

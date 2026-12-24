@@ -40,4 +40,9 @@ export interface NormalViewProps {
   onReconnect: () => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
+  statusNote?: string | null;
+  signingOut?: boolean;
+  settingUpEncryption?: boolean;
+  onSetupEncryption?: () => void;
+  onTyping?: (chatId: string, typing: boolean) => void;
 }

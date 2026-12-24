@@ -19,6 +19,7 @@ export interface SheetShellProps {
   onFormulaChange: (value: string) => void;
   onFormulaEnter: () => void;
   onFormulaEscape?: () => boolean;
+  onFormulaBlur?: () => void;
   searchValue?: string;
   onSearchChange?: (value: string) => void;
   tabs: SheetTabItem[];
@@ -32,7 +33,13 @@ export interface SheetShellProps {
   hasMoreTabs?: boolean;
   onMoreTabs?: () => void;
   status: string;
+  statusText?: string | null;
   statusNotice?: string | null;
+  statusActionLabel?: string;
+  statusActionDisabled?: boolean;
+  onStatusAction?: () => void;
+  statusDismissLabel?: string;
+  onStatusDismiss?: () => void;
   statusRight?: string;
   onStatusClick?: () => void;
   onSettingsClick?: () => void;
@@ -61,6 +68,7 @@ export function SheetShell({
   onFormulaChange,
   onFormulaEnter,
   onFormulaEscape,
+  onFormulaBlur,
   searchValue,
   onSearchChange,
   tabs,
@@ -74,7 +82,13 @@ export function SheetShell({
   hasMoreTabs = false,
   onMoreTabs,
   status,
+  statusText,
   statusNotice,
+  statusActionLabel,
+  statusActionDisabled = false,
+  onStatusAction,
+  statusDismissLabel,
+  onStatusDismiss,
   statusRight,
   onStatusClick,
   onSettingsClick,
@@ -291,6 +305,7 @@ export function SheetShell({
           rows={lineCount}
           onChange={(e) => onFormulaChange(e.target.value)}
           onKeyDown={handleFormulaKeyDown}
+          onBlur={onFormulaBlur}
         />
       </div>
 
@@ -367,8 +382,34 @@ export function SheetShell({
           >
             {status}
           </button>
+          {statusText && (
+            <span className="sheet-status-text" title={statusText}>
+              {statusText}
+            </span>
+          )}
           {statusNotice && (
-            <span className="sheet-status-notice">{statusNotice}</span>
+            <span className="sheet-status-notice" title={statusNotice}>
+              {statusNotice}
+            </span>
+          )}
+          {statusActionLabel && onStatusAction && (
+            <button
+              type="button"
+              className="sheet-status-action"
+              disabled={statusActionDisabled}
+              onClick={onStatusAction}
+            >
+              {statusActionLabel}
+            </button>
+          )}
+          {statusDismissLabel && onStatusDismiss && (
+            <button
+              type="button"
+              className="sheet-status-action subtle"
+              onClick={onStatusDismiss}
+            >
+              {statusDismissLabel}
+            </button>
           )}
         </div>
         <div className="sheet-status-right">

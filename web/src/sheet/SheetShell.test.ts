@@ -45,6 +45,26 @@ describe('SheetShell', () => {
     expect(text).toContain('Cloud Infrastructure');
     expect(text).toContain('182,638');
   });
+
+  it('renders_plain_status_text_next_to_ready_when_provided', () => {
+    const html = renderToStaticMarkup(
+      createElement(SheetShell, {
+        title: 'Budget 2027 v3',
+        nameBox: 'C2',
+        formula: '',
+        onFormulaChange: () => {},
+        onFormulaEnter: () => {},
+        tabs: [],
+        activeTab: '',
+        onTab: () => {},
+        status: 'Ready',
+        statusText: 'Encrypted chats ready',
+        children: createElement('div'),
+      }),
+    );
+    expect(html).toContain('sheet-status-text');
+    expect(html).toContain('Encrypted chats ready');
+  });
 });
 
 function findByClass(node: any, cls: string): any {
@@ -137,6 +157,117 @@ describe('ChatSheet', () => {
     expect(html).not.toContain('Messenger');
     expect(html).toContain('save changes (click to retry)');
   });
+
+  it('e2ee_chat_adds_cell_comment_on_From_header_and_muted_placeholders', () => {
+    const noop = () => {};
+    const html = renderToStaticMarkup(
+      createElement(ChatSheet, {
+        title: 'Budget 2027 v3',
+        activeChat: {
+          id: 'c1',
+          kind: 'dm',
+          name: 'Duc',
+          memberIds: ['me', 'u1'],
+          unreadCount: 0,
+          pinned: false,
+          mutedUntil: null,
+          e2ee: true,
+          e2eeReadOnly: true,
+          e2eeReason:
+            'Encrypted chat. Not confirmed yet: open it again in a moment, or set up encrypted chats in Settings.',
+          typingUserIds: [],
+          hasOlderMessages: false,
+          lastActivityAt: 100,
+        },
+        messages: [
+          {
+            id: 'm1',
+            chatId: 'c1',
+            senderId: 'u1',
+            timestamp: 100,
+            text: "Waiting for this message… it appears when the sender's phone resends it",
+            status: 'sent',
+            undecryptable: true,
+            reactions: [],
+            seenBy: [],
+          },
+          {
+            id: 'm2',
+            chatId: 'c1',
+            senderId: 'u1',
+            timestamp: 200,
+            text: 'Message unsent',
+            status: 'sent',
+            unsent: true,
+            reactions: [],
+            seenBy: [],
+          },
+        ],
+        selfId: 'me',
+        getPersonLabel: (id: string) => id,
+        draft: '',
+        onDraftChange: noop,
+        onSend: noop,
+        tabs: [{ id: 'c1', label: 'Duc', bold: false }],
+        hasMoreTabs: false,
+        onTab: noop,
+        onTabContextMenu: noop,
+        onMoreTabs: noop,
+        onRowContextMenu: noop,
+        onLoadOlder: noop,
+        status: 'Ready',
+        onStatusClick: noop,
+        onSettingsClick: noop,
+        onSetupEncryption: noop,
+      }),
+    );
+    expect(html).toContain('comment-corner');
+    expect(html).toContain('data-comment="Encrypted chat"');
+    expect(html).toContain('title="Encrypted chat"');
+    expect(html).toContain('muted-hint');
+    expect(html).toContain('Message unsent');
+    expect(html).toContain('Set up encrypted chats');
+  });
+
+  it('non_e2ee_chat_has_no_encrypted_cell_comment', () => {
+    const noop = () => {};
+    const html = renderToStaticMarkup(
+      createElement(ChatSheet, {
+        title: 'Budget 2027 v3',
+        activeChat: {
+          id: 'c2',
+          kind: 'dm',
+          name: 'Lan',
+          memberIds: ['me', 'u2'],
+          unreadCount: 0,
+          pinned: false,
+          mutedUntil: null,
+          e2ee: false,
+          typingUserIds: [],
+          hasOlderMessages: false,
+          lastActivityAt: 100,
+        },
+        messages: [],
+        selfId: 'me',
+        getPersonLabel: (id: string) => id,
+        draft: '',
+        onDraftChange: noop,
+        onSend: noop,
+        tabs: [{ id: 'c2', label: 'Lan', bold: false }],
+        hasMoreTabs: false,
+        onTab: noop,
+        onTabContextMenu: noop,
+        onMoreTabs: noop,
+        onRowContextMenu: noop,
+        onLoadOlder: noop,
+        status: 'Ready',
+        onStatusClick: noop,
+        onSettingsClick: noop,
+      }),
+    );
+    expect(html).not.toContain('comment-corner');
+    expect(html).not.toContain('Encrypted chat');
+  });
 });
 
 describe('index.html', () => {
@@ -180,5 +311,30 @@ describe('account buttons', () => {
     expect(second.all[1].props.children).toBe('Confirm sign out');
     second.all[1].props.onClick();
     expect(second.calls.signOut).toBe(1);
+  });
+
+  it('signing_out_disables_account_buttons_and_shows_progress_label', () => {
+    const tree = AccountButtons({
+      signedOut: false,
+      disabled: false,
+      signingOut: true,
+      disguise: false,
+      confirming: null,
+      onConfirming: () => {},
+      onSignIn: () => {},
+      onSignOut: () => {},
+    });
+    const all: any[] = [];
+    const walk = (n: any) => {
+      if (Array.isArray(n)) return n.forEach(walk);
+      if (!n || typeof n !== 'object') return;
+      if (n.type === 'button') all.push(n);
+      walk(n.props?.children);
+    };
+    walk(tree);
+    expect(all).toHaveLength(2);
+    expect(all[0].props.disabled).toBe(true);
+    expect(all[1].props.disabled).toBe(true);
+    expect(all[1].props.children).toBe('Signing out…');
   });
 });

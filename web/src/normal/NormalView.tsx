@@ -10,11 +10,13 @@ import {
   MoonIcon,
   MoreIcon,
   MuteIcon,
+  PaperclipIcon,
   PinIcon,
   SearchIcon,
   SendIcon,
   SunIcon,
 } from './icons';
+import { TypingController } from '../utils/typing';
 import './normal.css';
 import type { Chat, Message, NormalViewProps } from './types';
 
@@ -181,6 +183,11 @@ export function NormalView(props: NormalViewProps) {
     onReconnect,
     onOpenSettings,
     onToggleTheme,
+    statusNote = null,
+    signingOut = false,
+    settingUpEncryption = false,
+    onSetupEncryption,
+    onTyping,
   } = props;
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -192,6 +199,14 @@ export function NormalView(props: NormalViewProps) {
 
   const threadRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const onTypingRef = useRef(onTyping);
+  onTypingRef.current = onTyping;
+  const typingControllerRef = useRef<TypingController | null>(null);
+  if (!typingControllerRef.current) {
+    typingControllerRef.current = new TypingController((chatId, typing) => {
+      onTypingRef.current?.(chatId, typing);
+    });
+  }
   const wasAtBottomRef = useRef(true);
   const olderTriggerLockRef = useRef(false);
   const prevThreadStateRef = useRef<{
@@ -272,6 +287,10 @@ export function NormalView(props: NormalViewProps) {
     : '';
 
   useEffect(() => {
+    typingControllerRef.current?.onSwitchChat(activeChatId);
+    if (activeChat?.e2eeReadOnly) {
+      typingControllerRef.current?.stop();
+    }
     setOpenMenu(null);
     setEditing((prev) => (prev && prev.chatId === activeChatId ? prev : null));
     setHasNewBelow(false);
@@ -280,6 +299,12 @@ export function NormalView(props: NormalViewProps) {
       textareaRef.current?.focus();
     }
   }, [activeChatId, activeChat?.e2eeReadOnly]);
+
+  useEffect(() => {
+    return () => {
+      typingControllerRef.current?.stop();
+    };
+  }, []);
 
   useEffect(() => {
     if (!loadingOlder) {
@@ -392,6 +417,11 @@ export function NormalView(props: NormalViewProps) {
       return;
     }
     setDraftsByChat((prev) => ({ ...prev, [activeChat.id]: value }));
+    typingControllerRef.current?.onInput(
+      activeChat.id,
+      value,
+      !activeChat.e2eeReadOnly,
+    );
   };
 
   const handleSubmit = () => {
@@ -407,6 +437,7 @@ export function NormalView(props: NormalViewProps) {
       setEditing(null);
       return;
     }
+    typingControllerRef.current?.onSend();
     onSend(trimmed, activeReplyTarget ? activeReplyTarget.id : undefined);
     setDraftsByChat((prev) => ({ ...prev, [activeChat.id]: '' }));
     if (activeReplyTarget) {
@@ -588,12 +619,14 @@ export function NormalView(props: NormalViewProps) {
         onSelect: () => onUnsend(msg.id),
       });
     }
-    items.push({
-      id: 'delete',
-      label: 'Delete for me',
-      danger: true,
-      onSelect: () => onDeleteForMe(msg.id),
-    });
+    if (!activeChat.e2ee) {
+      items.push({
+        id: 'delete',
+        label: 'Delete for me',
+        danger: true,
+        onSelect: () => onDeleteForMe(msg.id),
+      });
+    }
 
     return (
       <ActionMenu
@@ -657,9 +690,15 @@ export function NormalView(props: NormalViewProps) {
   return (
     <div className={`nv-root ${theme === 'dark' ? 'nv-theme-dark' : 'nv-theme-light'}`}>
       <nav className="nv-rail" aria-label="Workspace">
-        <div className="nv-rail-avatar" title={selfLabel} aria-label={selfLabel}>
+        <button
+          type="button"
+          className="nv-rail-avatar"
+          title={statusNote ? `${selfLabel} — ${statusNote}` : selfLabel}
+          aria-label={`Account: ${selfLabel}`}
+          onClick={onOpenSettings}
+        >
           {getInitials(selfLabel)}
-        </div>
+        </button>
         <div className="nv-rail-bottom">
           <button
             type="button"
@@ -683,6 +722,11 @@ export function NormalView(props: NormalViewProps) {
       </nav>
 
       <aside className="nv-sidebar" aria-label="Conversations">
+        {(signingOut || (connectionState === 'connected' && statusNote)) && (
+          <div className="nv-account-status" role="status">
+            {signingOut ? 'Signing out…' : statusNote}
+          </div>
+        )}
         <div className="nv-search-wrap">
           <div className="nv-search-box">
             <SearchIcon />
@@ -735,14 +779,25 @@ export function NormalView(props: NormalViewProps) {
                     </div>
                     <div className="nv-chat-meta">
                       <div className="nv-chat-top">
-                        <span
-                          className={
-                            hasUnread
-                              ? 'nv-chat-name nv-chat-name-unread'
-                              : 'nv-chat-name'
-                          }
-                        >
-                          {label}
+                        <span className="nv-chat-name-row">
+                          <span
+                            className={
+                              hasUnread
+                                ? 'nv-chat-name nv-chat-name-unread'
+                                : 'nv-chat-name'
+                            }
+                          >
+                            {label}
+                          </span>
+                          {chat.e2ee ? (
+                            <span
+                              className="nv-lock-inline"
+                              title="Encrypted chat"
+                              aria-label="Encrypted chat"
+                            >
+                              <LockIcon />
+                            </span>
+                          ) : null}
                         </span>
                         <span className="nv-chat-time">
                           {formatChatTime(chat.lastActivityAt, referenceDayKey)}
@@ -760,7 +815,7 @@ export function NormalView(props: NormalViewProps) {
                               <MuteIcon />
                             </span>
                           ) : null}
-                          {chat.e2eeReadOnly ? (
+                          {!chat.e2ee && chat.e2eeReadOnly ? (
                             <span title="Read-only" aria-label="Read-only">
                               <LockIcon />
                             </span>
@@ -830,7 +885,18 @@ export function NormalView(props: NormalViewProps) {
                   {getInitials(getChatLabel(activeChat))}
                 </div>
                 <div className="nv-header-info">
-                  <div className="nv-header-name">{getChatLabel(activeChat)}</div>
+                  <div className="nv-header-name-row">
+                    <div className="nv-header-name">{getChatLabel(activeChat)}</div>
+                    {activeChat.e2ee ? (
+                      <span
+                        className="nv-lock-inline"
+                        title="Encrypted chat"
+                        aria-label="Encrypted chat"
+                      >
+                        <LockIcon />
+                      </span>
+                    ) : null}
+                  </div>
                   {activeChat.kind === 'group' ? (
                     <div className="nv-header-sub">
                       {activeChat.memberIds.length} members
@@ -849,7 +915,7 @@ export function NormalView(props: NormalViewProps) {
                     <MuteIcon />
                   </span>
                 ) : null}
-                {activeChat.e2eeReadOnly ? (
+                {!activeChat.e2ee && activeChat.e2eeReadOnly ? (
                   <span title="Read-only" aria-label="Read-only">
                     <LockIcon />
                   </span>
@@ -978,7 +1044,9 @@ export function NormalView(props: NormalViewProps) {
                               className={[
                                 'nv-bubble',
                                 isOwn ? 'nv-bubble-own' : '',
-                                msg.unsent ? 'nv-bubble-unsent' : '',
+                                msg.unsent || msg.undecryptable
+                                  ? 'nv-bubble-unsent'
+                                  : '',
                               ]
                                 .filter(Boolean)
                                 .join(' ')}
@@ -1151,6 +1219,18 @@ export function NormalView(props: NormalViewProps) {
                   <span>
                     {activeChat.e2eeReason || 'This conversation is read-only.'}
                   </span>
+                  {activeChat.e2ee && onSetupEncryption ? (
+                    <button
+                      type="button"
+                      className="nv-readonly-link"
+                      disabled={settingUpEncryption}
+                      onClick={onSetupEncryption}
+                    >
+                      {settingUpEncryption
+                        ? 'Setting up encrypted chats…'
+                        : 'Set up encrypted chats'}
+                    </button>
+                  ) : null}
                 </div>
               ) : (
                 <>
@@ -1195,12 +1275,24 @@ export function NormalView(props: NormalViewProps) {
                   ) : null}
 
                   <div className="nv-composer">
+                    {activeChat.e2ee ? (
+                      <button
+                        type="button"
+                        className="nv-attach-btn"
+                        disabled
+                        title="Only text can be sent to encrypted chats for now"
+                        aria-label="Only text can be sent to encrypted chats for now"
+                      >
+                        <PaperclipIcon />
+                      </button>
+                    ) : null}
                     <textarea
                       ref={textareaRef}
                       className="nv-textarea"
                       rows={1}
                       value={composerValue}
                       onChange={(e) => handleComposerChange(e.target.value)}
+                      onBlur={() => typingControllerRef.current?.onBlur()}
                       onKeyDown={handleComposerKeyDown}
                       placeholder={
                         activeEditing

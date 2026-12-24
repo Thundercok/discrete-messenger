@@ -8,6 +8,7 @@ export interface AccountButtonsProps {
   onConfirming: (next: AccountConfirm) => void;
   onSignIn?: () => void;
   onSignOut?: () => void;
+  signingOut?: boolean;
 }
 
 /** Sign out and Re-sign in drop a working session, so they take a second click. */
@@ -19,10 +20,13 @@ export function AccountButtons({
   onConfirming,
   onSignIn,
   onSignOut,
+  signingOut = false,
 }: AccountButtonsProps) {
   const focusRingCls = disguise
     ? 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#107c41] focus-visible:ring-offset-1'
     : 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:ring-offset-1';
+
+  const isDisabled = disabled || signingOut;
 
   const signInLabel = signedOut
     ? 'Sign in'
@@ -30,7 +34,11 @@ export function AccountButtons({
       ? 'Confirm re-sign in'
       : 'Re-sign in';
 
-  const signOutLabel = confirming === 'signout' ? 'Confirm sign out' : 'Sign out';
+  const signOutLabel = signingOut
+    ? 'Signing out…'
+    : confirming === 'signout'
+      ? 'Confirm sign out'
+      : 'Sign out';
 
   return (
     <div className="flex items-center gap-2 shrink-0">
@@ -38,7 +46,7 @@ export function AccountButtons({
         <button
           type="button"
           aria-label={signInLabel}
-          disabled={disabled}
+          disabled={isDisabled}
           onClick={() =>
             signedOut || confirming === 'signin'
               ? onSignIn()
@@ -57,7 +65,7 @@ export function AccountButtons({
         <button
           type="button"
           aria-label={signOutLabel}
-          disabled={disabled}
+          disabled={isDisabled}
           onClick={() =>
             confirming === 'signout' ? onSignOut() : onConfirming('signout')
           }

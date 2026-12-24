@@ -11,6 +11,7 @@ export interface Row {
   status: 'sending' | 'sent' | 'seen' | 'failed';
   edited: boolean;
   mine: boolean;
+  muted?: boolean;
   reactions: Array<{ emoji: string; userIds: string[] }>;
   replyToRow?: number;
   id: string;
@@ -46,7 +47,7 @@ export function messageRows(
   return msgs.map((m, idx) => {
     const n = idx + 2;
     const raw = m.unsent
-      ? '(removed)'
+      ? 'Message unsent'
       : m.text.length > 0
         ? m.text
         : m.attachment
@@ -73,6 +74,7 @@ export function messageRows(
       status,
       edited: Boolean(m.editedAt),
       mine: m.senderId === selfId,
+      muted: Boolean(m.unsent || m.undecryptable),
       reactions: m.reactions,
       replyToRow: m.replyToId ? rowById.get(m.replyToId) : undefined,
       id: m.id,

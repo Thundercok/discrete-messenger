@@ -47,6 +47,7 @@ export interface Message {
   error?: string;
   editedAt?: number;
   unsent?: boolean;
+  undecryptable?: boolean;
   replyToId?: string;
   replyToSnapshot?: {
     senderId: string;
@@ -67,6 +68,7 @@ export interface Chat {
   unreadCount: number;
   pinned: boolean;
   mutedUntil: number | null;
+  e2ee: boolean;
   e2eeReadOnly?: boolean;
   e2eeReason?: string;
   typingUserIds: string[];
@@ -79,6 +81,7 @@ export interface BackendErrorEntry {
   code?: string;
   text: string;
   chat?: string;
+  local?: string;
 }
 
 export interface BackendCapabilities {
@@ -98,9 +101,53 @@ export interface BackendSnapshot {
   connectionState: ConnectionState;
   statusCode?: string;
   statusText?: string;
+  linkNote?: string | null;
   lastErrors?: BackendErrorEntry[];
   replaced?: boolean;
 }
 
 export type BackendListener = (snapshot: BackendSnapshot) => void;
 export type IncomingMessageListener = (message: Message, chat: Chat) => void;
+
+export interface Backend {
+  readonly capabilities: BackendCapabilities;
+  readonly hadKeyInUrl: boolean;
+  getSnapshot(): BackendSnapshot;
+  subscribe(listener: BackendListener): () => void;
+  subscribeIncoming(listener: IncomingMessageListener): () => void;
+  openChat(chatId: string): void;
+  getChatDisplayName(chat: Chat): string;
+  isChatMuted(chat: Chat, now?: number): boolean;
+  getRateLimitStatus(): {
+    last5s: number;
+    limit5s: number;
+    last60s: number;
+    limit60s: number;
+  };
+  markChatRead(chatId: string, sendReadReceipt?: boolean): void;
+  sendMessage(
+    chatId: string,
+    rawText: string,
+    replyToId?: string,
+  ): Promise<Message>;
+  retryMessage(chatId: string, messageId: string): Promise<Message>;
+  addReaction(chatId: string, messageId: string, emoji: string): void;
+  removeReaction(chatId: string, messageId: string): boolean;
+  editMessage(chatId: string, messageId: string, newText: string): void;
+  unsendMessage(chatId: string, messageId: string): void;
+  deleteMessage(chatId: string, messageId: string): void;
+  pinChat(chatId: string): boolean;
+  unpinChat(chatId: string): boolean;
+  muteChat(chatId: string, durationMs: number | null): void;
+  unmuteChat(chatId: string): boolean;
+  setConnectionState(next: ConnectionState): void;
+  reconnect(): Promise<ConnectionState>;
+  loadOlderMessages(chatId: string): Promise<number>;
+  loadMoreChats(): Promise<number>;
+  hasKey(): boolean;
+  login(): boolean;
+  logout(): boolean;
+  setupEncryption(): boolean;
+  setTyping(chatId: string, typing: boolean): boolean;
+  dispose(): void;
+}

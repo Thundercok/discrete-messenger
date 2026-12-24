@@ -1,0 +1,12 @@
+{
+  "name": "discreet-messenger-preview",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "npm --prefix web exec -- vite --host 0.0.0.0 --port 3000",
+    "build": "npm --prefix web run build",
+    "lint": "npm --prefix web run lint",
+    "test": "npm --prefix web test"
+  }
+}

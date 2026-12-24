@@ -29,6 +29,7 @@ function chat(overrides: Partial<Chat> & { id: string }): Chat {
     unreadCount: 0,
     pinned: false,
     mutedUntil: null,
+    e2ee: false,
     typingUserIds: [],
     hasOlderMessages: false,
     lastActivityAt: 100,
@@ -122,5 +123,37 @@ describe('rows', () => {
     );
     expect(filterRows(rows, 'tien do').map((r) => r.id)).toEqual(['a']);
     expect(filterRows(rows, '').map((r) => r.id)).toEqual(['a', 'b']);
+  });
+
+  it('unsent_and_undecryptable_rows_are_muted', () => {
+    const rows = messageRows(
+      [
+        msg({ id: 'a', text: 'normal' }),
+        msg({ id: 'b', text: 'old', unsent: true }),
+        msg({
+          id: 'c',
+          text: "Waiting for this message… it appears when the sender's phone resends it",
+          undecryptable: true,
+        }),
+      ],
+      (id) => id,
+    );
+    expect(rows[0].muted).toBe(false);
+    expect(rows[1].text).toBe('Message unsent');
+    expect(rows[1].muted).toBe(true);
+    expect(rows[2].text).toBe(
+      "Waiting for this message… it appears when the sender's phone resends it",
+    );
+    expect(rows[2].muted).toBe(true);
+  });
+
+  it('e2ee_tabs_have_no_icon_or_extra_marker', () => {
+    const tabs = sheetTabs(
+      [chat({ id: 'e1', name: 'Duc', e2ee: true })],
+      [],
+      {},
+      false,
+    );
+    expect(tabs[0]).toEqual({ id: 'e1', label: 'Duc', bold: false });
   });
 });
