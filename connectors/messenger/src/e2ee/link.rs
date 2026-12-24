@@ -23,6 +23,9 @@ use crate::run::{attempt_after_loss, backoff_for};
 /// Upload more prekeys when the server holds fewer than this.
 pub const PREKEY_LOW: u32 = 10;
 pub const PREKEY_BATCH: u32 = 50;
+/// The least time between two prekey uploads on one connection: the server repeats its
+/// low-count notice until it has counted the last upload.
+const PREKEY_COOLDOWN: Duration = Duration::from_secs(600);
 pub const KEEPALIVE: Duration = Duration::from_secs(25);
 pub const PONG_TIMEOUT: Duration = Duration::from_secs(20);
 pub const IQ_TIMEOUT: Duration = Duration::from_secs(20);
@@ -67,7 +70,12 @@ pub struct Outbox {
     sent: VecDeque<Sent>,
     /// Message id, the run loop's `local`, and when to give up on the ack.
     waiting: Vec<(String, u64, Instant)>,
+    /// Sends reported failed for want of an ack: an ack arriving later still confirms them.
+    late: VecDeque<(String, u64)>,
 }
+
+/// How many timed-out sends wait for a late ack.
+const LATE_KEPT: usize = 32;
 
 impl Outbox {
     fn keep(&mut self, sent: Sent) {
@@ -82,8 +90,18 @@ impl Outbox {
     }
 
     fn take_waiting(&mut self, id: &str) -> Option<u64> {
-        let at = self.waiting.iter().position(|w| w.0 == id)?;
-        Some(self.waiting.remove(at).1)
+        if let Some(at) = self.waiting.iter().position(|w| w.0 == id) {
+            return Some(self.waiting.remove(at).1);
+        }
+        let at = self.late.iter().position(|w| w.0 == id)?;
+        self.late.remove(at).map(|w| w.1)
+    }
+
+    fn timed_out(&mut self, id: String, local: u64) {
+        if self.late.len() == LATE_KEPT {
+            self.late.pop_front();
+        }
+        self.late.push_back((id, local));
     }
 }
 
@@ -92,6 +110,8 @@ pub struct Ctx<'a> {
     pub store: &'a mut Store,
     pub own: Jid,
     pub outbox: Outbox,
+    /// When prekeys were last uploaded on this connection.
+    uploaded_at: Option<Instant>,
 }
 
 impl<'a> Ctx<'a> {
@@ -101,6 +121,7 @@ impl<'a> Ctx<'a> {
             store,
             own,
             outbox: Outbox::default(),
+            uploaded_at: None,
         }
     }
 }
@@ -325,9 +346,13 @@ async fn on_node<F: Frames>(
             }
             if attr(&n, "type").as_deref() == Some("encrypt") {
                 let left = count_of(&n);
-                if children(&n).iter().any(|c| c.tag == "count") && left < PREKEY_LOW {
+                let recent = ctx
+                    .uploaded_at
+                    .is_some_and(|at| at.elapsed() < PREKEY_COOLDOWN);
+                if children(&n).iter().any(|c| c.tag == "count") && left < PREKEY_LOW && !recent {
                     elog!("the server is down to {left} prekeys; uploading more");
                     if let Some(mut up) = upload_iq(ctx.store) {
+                        ctx.uploaded_at = Some(Instant::now());
                         let id = conn.next_id();
                         up.attrs.insert("id", s(&id));
                         return send(conn.send(&up).await);
@@ -487,10 +512,30 @@ async fn send_one<F: Frames>(
             elog!("message {} was not sent: {e:#}", h8(&id));
             let _ = events.send(E2eeEvent::SendFailed {
                 local,
-                error: format!("could not send: {e:#}"),
+                error: send_error_text(&e),
             });
         }
     }
+}
+
+pub const NOBODY_REACHABLE: &str =
+    "nobody in this chat can get encrypted messages right now; it was not sent";
+pub const SERVER_SLOW: &str =
+    "the encrypted-chat server did not answer in time; it was not sent, try again";
+pub const NOT_PREPARED: &str =
+    "the encrypted message could not be prepared; it was not sent, try again";
+
+/// What the person sees when a send fails; the full chain stays in the log.
+fn send_error_text(e: &anyhow::Error) -> String {
+    let said = |what: &str| e.chain().any(|c| c.to_string().contains(what));
+    if said("could be reached") || said("lists no members") {
+        NOBODY_REACHABLE
+    } else if said("timed out") || said("websocket") {
+        SERVER_SLOW
+    } else {
+        NOT_PREPARED
+    }
+    .to_owned()
 }
 
 /// `<ack class="message" id>`: the server took (or refused) a message this device sent.
@@ -533,6 +578,7 @@ fn expire(ctx: &mut Ctx<'_>, events: &UnboundedSender<E2eeEvent>) {
             local,
             error: NO_ANSWER.into(),
         });
+        ctx.outbox.timed_out(id, local);
     }
 }
 
@@ -802,18 +848,32 @@ async fn run(
                 }
                 fresh_auth = true;
             }
-            Ended::AuthFailed | Ended::Rejected => {
-                elog!("the server no longer accepts device {wa_device_id}");
-                if let Err(e) = store.set_registration(Registration::Rejected {
-                    device_uuid,
-                    wa_device_id,
-                }) {
-                    elog!("the key store was not saved: {e}");
+            end @ (Ended::AuthFailed | Ended::Rejected) => {
+                let stop = stops_for(&end, fresh_auth).unwrap_or(Off::Refused);
+                if matches!(stop, Off::Removed) {
+                    elog!("the server removed device {wa_device_id}");
+                    if let Err(e) = store.set_registration(Registration::Rejected {
+                        device_uuid,
+                        wa_device_id,
+                    }) {
+                        elog!("the key store was not saved: {e}");
+                    }
+                } else {
+                    elog!("the login was refused again; device {wa_device_id} is kept");
                 }
-                off(Off::Removed);
+                off(stop);
                 return idle(&mut cmds, &events).await;
             }
         }
+    }
+}
+
+/// Whether an ended connection stops encrypted chats, and with which note. `None`: try again.
+fn stops_for(end: &Ended, fresh_auth: bool) -> Option<Off> {
+    match end {
+        Ended::Rejected => Some(Off::Removed),
+        Ended::AuthFailed if fresh_auth => Some(Off::Refused),
+        _ => None,
     }
 }
 
@@ -985,6 +1045,54 @@ mod tests {
             matches!(&second, E2eeEvent::SendFailed { local: 2, error } if error == NO_ANSWER),
             "{second:?}"
         );
+    }
+
+    #[test]
+    fn send_errors_read_as_plain_sentences() {
+        use anyhow::{Context, anyhow};
+        let nobody = anyhow!("no device of this chat could be reached");
+        assert_eq!(send_error_text(&nobody), NOBODY_REACHABLE);
+        let slow: anyhow::Error = Err::<(), _>(anyhow!("the server's answer timed out"))
+            .context("prekey bundles")
+            .unwrap_err();
+        assert_eq!(send_error_text(&slow), SERVER_SLOW);
+        let other: anyhow::Error = Err::<(), _>(anyhow!("bad key"))
+            .context("prekey bundles")
+            .unwrap_err();
+        let text = send_error_text(&other);
+        assert_eq!(text, NOT_PREPARED);
+        assert!(!text.contains("prekey") && !text.contains("bad key"));
+    }
+
+    #[test]
+    fn an_ack_after_the_timeout_still_confirms_the_send() {
+        let mut st = store("late-ack");
+        let mut ctx = Ctx::new(&mut st, "100", 7);
+        let (tx, mut rx) = unbounded_channel();
+        ctx.outbox
+            .waiting
+            .push(("M1".into(), 5, Instant::now() - Duration::from_secs(1)));
+        expire(&mut ctx, &tx);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(E2eeEvent::SendFailed { local: 5, .. })
+        ));
+        let ack = node(
+            "ack",
+            &[
+                ("class", s("message")),
+                ("id", s("M1")),
+                ("t", s("1766000000")),
+            ],
+            None,
+        );
+        on_ack(&mut ctx, &ack, &tx);
+        assert!(
+            matches!(rx.try_recv(), Ok(E2eeEvent::Sent { local: 5, ref id, .. }) if id == "M1"),
+            "a late ack confirms"
+        );
+        on_ack(&mut ctx, &ack, &tx);
+        assert!(rx.try_recv().is_err(), "only once");
     }
 
     #[tokio::test]
@@ -1387,6 +1495,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repeated_low_prekey_notifications_upload_once() {
+        let (mut conn, mut srv) = connected().await;
+        let (cmd_tx, mut cmds) = unbounded_channel();
+        let (ev_tx, _events) = unbounded_channel();
+        let server = tokio::spawn(async move {
+            let low = |id: &str| {
+                node(
+                    "notification",
+                    &[
+                        ("id", s(id)),
+                        ("type", s("encrypt")),
+                        ("from", s("s.whatsapp.net")),
+                    ],
+                    Some(NodeContent::Nodes(vec![count(2)])),
+                )
+            };
+            let mut uploads = 0;
+            for id in ["n1", "n2", "n3"] {
+                srv.send(&low(id)).await;
+            }
+            // Three acks, and an upload for the first only.
+            for _ in 0..3 {
+                uploads += usize::from(srv.recv().await.tag == "iq");
+            }
+            let more = tokio::time::timeout(Duration::from_millis(200), srv.recv()).await;
+            uploads += usize::from(more.is_ok_and(|n| n.tag == "iq"));
+            cmd_tx.send(E2eeCmd::Shutdown).unwrap();
+            (uploads, srv)
+        });
+        let mut st = store("prekey-cooldown");
+        let ended = serve(
+            &mut conn,
+            &mut Ctx::new(&mut st, "100", 7),
+            &mut VecDeque::new(),
+            &mut cmds,
+            &ev_tx,
+            &mut None,
+        )
+        .await;
+        assert!(matches!(ended, Ended::Shutdown));
+        assert_eq!(server.await.unwrap().0, 1);
+    }
+
+    #[tokio::test]
     async fn shutdown_ends_cleanly_and_auth_is_kept_for_the_next_connect() {
         let (mut conn, _srv) = connected().await;
         let (cmd_tx, mut cmds) = unbounded_channel();
@@ -1405,6 +1557,26 @@ mod tests {
         .await;
         assert!(matches!(ended, Ended::Shutdown));
         assert_eq!(new_auth, Some(auth()));
+    }
+
+    #[test]
+    fn only_a_removed_device_is_given_up_for_good() {
+        assert!(matches!(
+            stops_for(&Ended::Rejected, false),
+            Some(Off::Removed)
+        ));
+        assert!(matches!(
+            stops_for(&Ended::Rejected, true),
+            Some(Off::Removed)
+        ));
+        // A refused login even with a fresh page may be the Facebook session, not the
+        // device: stop for this run, but keep the device for the next start.
+        assert!(matches!(
+            stops_for(&Ended::AuthFailed, true),
+            Some(Off::Refused)
+        ));
+        assert!(stops_for(&Ended::AuthFailed, false).is_none());
+        assert!(stops_for(&Ended::Lost("x".into()), true).is_none());
     }
 
     #[test]

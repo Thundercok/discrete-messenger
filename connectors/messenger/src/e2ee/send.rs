@@ -346,16 +346,21 @@ pub async fn send_dm<F: Frames>(
         Vec::new()
     };
     let destination = to.to_non_ad().to_string();
+    let to_self = to.user == own.user;
     let mut participants = Vec::new();
+    let mut peer_reached = 0;
     for d in &targets {
         let dsm = (d.user == own.user).then_some(destination.as_str());
         let plain = encode_transport(&prepared.app, dsm, None, id);
         match encrypt_for(store, d, &plain, &extra).await {
-            Ok(enc) => participants.push(nodes(
-                "to",
-                &[("jid", NodeValue::Jid(d.clone()))],
-                vec![enc],
-            )),
+            Ok(enc) => {
+                peer_reached += usize::from(d.user == to.user);
+                participants.push(nodes(
+                    "to",
+                    &[("jid", NodeValue::Jid(d.clone()))],
+                    vec![enc],
+                ))
+            }
             Err(e) => elog!("message {} for device {}: {e}", h8(id), h8(&d.to_string())),
         }
     }
@@ -363,7 +368,8 @@ pub async fn send_dm<F: Frames>(
         elog!("the key store was not saved after a send: {e}");
     }
     let reached = participants.len();
-    if reached == 0 {
+    // Our own other devices only would look sent while the other person never gets it.
+    if reached == 0 || (!to_self && peer_reached == 0) {
         bail!("no device of this chat could be reached");
     }
     let (kind, edit) = stanza_kind(out);
@@ -826,6 +832,49 @@ mod tests {
         let ms = a.parse::<i64>().unwrap() >> 22;
         let now = chrono::Utc::now().timestamp_millis();
         assert!((now - 1000..=now).contains(&ms), "{ms} vs {now}");
+    }
+
+    #[tokio::test]
+    async fn a_dm_to_someone_without_devices_fails_and_sends_nothing() {
+        let d = dir("send-dm-nobody");
+        let mut ours = Store::create_pending(&d.join("ours.json"), "100").unwrap();
+        let own: Jid = "100:7@msgr".parse().unwrap();
+        let to: Jid = "200@msgr".parse().unwrap();
+        let mine = Party::new(&d, "100:0@msgr");
+        let (mut conn, mut srv) = connected().await;
+        let bundles = vec![mine.bundle_node()];
+        let listed = vec![mine.jid.clone(), own.clone()];
+        let server = tokio::spawn(async move {
+            let q = srv.recv().await;
+            srv.send(&device_answer(&q, &listed)).await;
+            let q = srv.recv().await;
+            srv.send(&result(&q, vec![nodes("list", &[], bundles)]))
+                .await;
+            // Nothing more may arrive: the next frame would be a message.
+            tokio::time::timeout(std::time::Duration::from_millis(200), srv.recv())
+                .await
+                .is_err()
+        });
+        let out = Outgoing::Text {
+            text: "chào".into(),
+            reply_to: None,
+        };
+        let Err(err) = send_dm(
+            &mut conn,
+            &mut ours,
+            &own,
+            &to,
+            "78",
+            &out,
+            &mut VecDeque::new(),
+        )
+        .await
+        else {
+            panic!("a DM nobody can receive is not sent");
+        };
+        assert!(format!("{err}").contains("no device"), "{err}");
+        assert!(server.await.unwrap(), "no message stanza went out");
+        drop(conn);
     }
 
     #[tokio::test]

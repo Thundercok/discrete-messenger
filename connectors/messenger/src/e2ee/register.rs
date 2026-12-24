@@ -152,6 +152,8 @@ impl StorePaths {
 pub enum Off {
     NeedsSetup,
     Removed,
+    /// The login was refused with a fresh page: the device is kept for the next start.
+    Refused,
     NewerStore,
     Unreadable,
 }
@@ -164,6 +166,9 @@ impl Off {
             }
             Off::Removed => {
                 "this app's encrypted-chat device was removed: set it up again with ./discreet-messenger login"
+            }
+            Off::Refused => {
+                "encrypted chats were refused by the server: sign in to Messenger again, then restart discreet-messenger"
             }
             Off::NewerStore => {
                 "encrypted-chat keys were saved by a newer version: update discreet-messenger"

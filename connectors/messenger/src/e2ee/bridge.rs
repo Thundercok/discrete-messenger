@@ -21,12 +21,19 @@ pub const ONLY_OWN: &str = "only your own messages can be edited or unsent";
 pub const NOT_STORED: &str = "that message is not stored here, so it can't be changed from here";
 pub const NO_DELETE_FOR_ME: &str = "deleting for you only is not available in encrypted chats yet";
 pub const NOT_CONFIRMED: &str = "Messenger did not confirm it in time; it may still apply";
+pub const TOO_FAST_ACTION: &str = "too many changes at once: wait a few seconds, then try again";
+/// When an action with no word from the link is given up.
+/// The link reports every send by `SEND_TIMEOUT`; this only catches a lost report.
+const ACTION_DEADLINE: Duration =
+    Duration::from_secs(crate::e2ee::link::SEND_TIMEOUT.as_secs() + 5);
 
 /// Locals of reactions, edits and unsends start here, far above the host's send locals.
 const ACTION_LOCAL: u64 = 1 << 63;
 
 /// Ids remembered to drop redeliveries; older ones are checked in the store.
 const SEEN: usize = 5_000;
+/// How many failed sends are kept in case the server confirms them late.
+const FAILED_KEPT: usize = 32;
 
 #[derive(Debug, Default)]
 pub struct BridgeOut {
@@ -43,8 +50,12 @@ pub struct Bridge {
     expiring: Vec<(Instant, String, String)>,
     /// Sends handed to the link and not yet confirmed or failed, by `local`.
     pending: HashMap<u64, Pending>,
+    /// Sends reported failed that may still be confirmed late (the server took them).
+    failed: VecDeque<(u64, Pending)>,
     /// When recent sends went out, for `engine::SEND_LIMITS`.
     recent_sends: VecDeque<Instant>,
+    /// When recent reactions, edits and unsends went out: paced by the same limits.
+    recent_actions: VecDeque<Instant>,
     /// Users whose devices were asked for this run.
     asked: HashSet<String>,
     /// Per chat, the time up to which read receipts went out this run.
@@ -178,7 +189,9 @@ impl Bridge {
             seen_order: VecDeque::new(),
             expiring: Vec::new(),
             pending: HashMap::new(),
+            failed: VecDeque::new(),
             recent_sends: VecDeque::new(),
+            recent_actions: VecDeque::new(),
             asked: HashSet::new(),
             read_upto: HashMap::new(),
             actions: HashMap::new(),
@@ -276,6 +289,10 @@ impl Bridge {
                 target: message.to_owned(),
             },
         };
+        if crate::engine::too_fast(&self.recent_actions, now) {
+            return Err(TOO_FAST_ACTION);
+        }
+        crate::engine::note_send(&mut self.recent_actions, now);
         let local = ACTION_LOCAL + self.next_action;
         self.next_action += 1;
         self.actions.insert(
@@ -284,7 +301,7 @@ impl Bridge {
                 conversation: conversation.to_owned(),
                 message: message.to_owned(),
                 kind,
-                deadline: now + crate::engine::ACTION_TIMEOUT,
+                deadline: now + ACTION_DEADLINE,
             },
         );
         Ok(E2eeCmd::Send { local, chat, out })
@@ -400,10 +417,11 @@ impl Bridge {
             dropped.sort_by_key(|d| d.0);
             for (local, p) in dropped {
                 out.events.push(WireEvent::SendFailed {
-                    conversation: p.conversation,
+                    conversation: p.conversation.clone(),
                     local,
                     error: LINK_DROPPED.into(),
                 });
+                self.keep_failed(local, p);
             }
             let mut actions: Vec<(u64, Action)> = self.actions.drain().collect();
             actions.sort_by_key(|a| a.0);
@@ -434,8 +452,13 @@ impl Bridge {
             out.events.extend(self.settle(a));
             return out;
         }
-        let Some(p) = self.pending.remove(&local) else {
-            return out;
+        let late = || self.failed.iter().position(|f| f.0 == local);
+        let p = match self.pending.remove(&local) {
+            Some(p) => p,
+            None => match late().and_then(|at| self.failed.remove(at)) {
+                Some((_, p)) => p,
+                None => return out,
+            },
         };
         self.remember(&id);
         if let Some(t) = dir.threads.get_mut(&p.conversation) {
@@ -478,12 +501,20 @@ impl Bridge {
         }
         if let Some(p) = self.pending.remove(&local) {
             out.events.push(WireEvent::SendFailed {
-                conversation: p.conversation,
+                conversation: p.conversation.clone(),
                 local,
                 error,
             });
+            self.keep_failed(local, p);
         }
         out
+    }
+
+    fn keep_failed(&mut self, local: u64, p: Pending) {
+        if self.failed.len() == FAILED_KEPT {
+            self.failed.pop_front();
+        }
+        self.failed.push_back((local, p));
     }
 
     /// The server lists `count` devices for `user`: any at all proves their chat encrypted.
@@ -1496,7 +1527,7 @@ mod tests {
     }
 
     #[test]
-    fn an_action_settles_on_ack_and_fails_after_15_s() {
+    fn an_action_settles_on_ack_and_fails_only_after_the_link_gives_up() {
         let (mut b, _root) = bridge("bridge-actions-ack");
         let mut d = ready();
         let now = Instant::now();
@@ -1534,7 +1565,7 @@ mod tests {
                 emoji: "😮".into(),
             },
         );
-        assert_eq!(b.next_deadline(), Some(now + crate::engine::ACTION_TIMEOUT));
+        assert_eq!(b.next_deadline(), Some(now + ACTION_DEADLINE));
         assert_eq!(
             b.on_sent(react, "r1".into(), TS, &mut d).events,
             vec![WireEvent::Reaction {
@@ -1556,15 +1587,55 @@ mod tests {
         let out = b.on_send_failed(unsend, "the server refused the message (406)".into());
         assert!(matches!(&out.events[..],
             [WireEvent::ActionFailed { action, message, .. }] if action == "unsend" && message == "ours"));
-        // Silence for 15 s fails the last one; its ack after that is ignored.
-        assert!(b.tick(now + Duration::from_secs(14), TS).events.is_empty());
-        let out = b.tick(now + crate::engine::ACTION_TIMEOUT, TS);
+        // The link waits SEND_TIMEOUT for an ack: the bridge never fails it sooner.
+        assert!(
+            b.tick(now + crate::e2ee::link::SEND_TIMEOUT, TS)
+                .events
+                .is_empty()
+        );
+        let out = b.tick(now + ACTION_DEADLINE, TS);
         assert!(matches!(&out.events[..],
             [WireEvent::ActionFailed { action, error, .. }] if action == "react" && error == NOT_CONFIRMED));
         assert!(b.on_sent(late, "r2".into(), TS, &mut d).events.is_empty());
         assert_eq!(b.next_deadline(), None);
         // A host send keeps its own local; action locals never collide with it.
         assert!(react >= ACTION_LOCAL && edit > react);
+    }
+
+    #[test]
+    fn a_burst_of_actions_is_paced_like_sends() {
+        let (mut b, _root) = bridge("bridge-actions-pace");
+        let mut d = ready();
+        let now = Instant::now();
+        b.on_inbound(text("theirs", "a"), &mut d, now, TS);
+        let react = |b: &mut Bridge, at: Instant, emoji: &str| {
+            b.on_command(
+                WireCommand::React {
+                    conversation: "7".into(),
+                    message: "theirs".into(),
+                    emoji: emoji.into(),
+                },
+                &d,
+                None,
+                at,
+                TS * 1000,
+            )
+        };
+        for e in ["1", "2", "3", "4", "5"] {
+            assert_eq!(react(&mut b, now, e).link.len(), 1, "{e}");
+        }
+        let out = react(&mut b, now, "6");
+        assert!(out.link.is_empty());
+        assert!(
+            matches!(&out.events[..],
+            [WireEvent::ActionFailed { error, .. }] if error == TOO_FAST_ACTION),
+            "{:?}",
+            out.events
+        );
+        assert_eq!(
+            react(&mut b, now + Duration::from_secs(5), "7").link.len(),
+            1
+        );
     }
 
     #[test]
@@ -1739,6 +1810,26 @@ mod tests {
             }
         );
         // An ack for nothing pending is ignored.
+        assert!(b.on_sent(9, "m9".into(), TS, &mut d).events.is_empty());
+    }
+
+    #[test]
+    fn a_send_confirmed_after_it_timed_out_is_stored_and_confirmed() {
+        let (mut b, _root) = bridge("bridge-late-sent");
+        let mut d = ready();
+        b.on_command(send(9, "muộn", None), &d, None, Instant::now(), TS * 1000);
+        let out = b.on_send_failed(9, crate::e2ee::NO_ANSWER.into());
+        assert!(matches!(
+            &out.events[..],
+            [WireEvent::SendFailed { local: 9, .. }]
+        ));
+        let out = b.on_sent(9, "m9".into(), TS, &mut d);
+        assert!(
+            matches!(&out.events[..], [WireEvent::SendConfirmed { local: 9, id, .. }] if id == "m9"),
+            "{:?}",
+            out.events
+        );
+        assert!(b.store.get("7", "m9").is_some(), "kept in history");
         assert!(b.on_sent(9, "m9".into(), TS, &mut d).events.is_empty());
     }
 
@@ -1969,7 +2060,11 @@ mod tests {
         assert_eq!(failed.len(), 1);
         assert_eq!(failed[0].0, 1);
         assert!(failed[0].1.contains("may still have been delivered"));
-        assert!(b.on_sent(1, "late".into(), TS, &mut d).events.is_empty());
+        // It was delivered after all: confirmed then.
+        assert!(matches!(
+            &b.on_sent(1, "late".into(), TS, &mut d).events[..],
+            [WireEvent::SendConfirmed { local: 1, .. }]
+        ));
         // While it is down, a send fails at once with the note.
         let out = b.on_command(
             send(3, "z", None),
