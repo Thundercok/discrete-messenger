@@ -163,8 +163,9 @@ Messenger's 1:1 chats (and some groups) are end-to-end encrypted. The connector 
 | `DM_PINS` | Pinned chat IDs file (default `~/.config/discreet-messenger/pins.json`) |
 | `DM_CHROME` | Path to Chrome / Chromium / Brave binary for `login` |
 | `DM_LOGIN_TIMEOUT=600` | Seconds `login` waits for you to finish signing in (30 to 3600, default 300) |
-| `DM_NOTIFY=1` / `DM_BELL=1` | Desktop notification or terminal bell in TUI |
-| `DM_READ_RECEIPTS=0` | Disable sending read receipts |
+| `DM_NOTIFY=1` | TUI: desktop notification for a new message through the terminal (OSC 9: iTerm2, kitty, WezTerm, Ghostty); off by default |
+| `DM_BELL=0` | TUI: no terminal bell for a new message (on by default) |
+| `DM_READ_RECEIPTS=0` | TUI and web bridge: send neither read receipts nor typing indicators |
 
 On/off settings (`DM_NOTIFY`, `DM_BELL`, `DM_READ_RECEIPTS`) take `1`/`0`, `true`/`false`, `yes`/`no` or `on`/`off`.
 
