@@ -108,7 +108,9 @@ impl MsgStore {
     }
 
     /// Up to `limit` messages older than `before_ms` (all when `None`), oldest first, and
-    /// whether nothing older is left.
+    /// whether nothing older is left. A page never starts inside a run of messages with the
+    /// same time (it may then hold more than `limit`): the next page is asked for by its
+    /// oldest time, exclusive, and would skip the rest of that run.
     pub fn page(
         &mut self,
         conversation: &str,
@@ -117,7 +119,10 @@ impl MsgStore {
     ) -> (Vec<WireMessage>, bool) {
         let chat = self.chat(conversation);
         let end = before_ms.map_or(chat.len(), |b| chat.partition_point(|m| m.ts_ms < b));
-        let start = end.saturating_sub(limit);
+        let mut start = end.saturating_sub(limit);
+        while start > 0 && start < end && chat[start - 1].ts_ms == chat[start].ts_ms {
+            start -= 1;
+        }
         (chat[start..end].to_vec(), start == 0)
     }
 }
@@ -211,6 +216,40 @@ mod tests {
         let mut other = MsgStore::open(&root, "300");
         assert_eq!(other.get("7", "m1"), None);
         assert_eq!(other.page("7", None, 10), (Vec::new(), true));
+    }
+
+    #[test]
+    fn paging_back_never_skips_messages_that_share_a_millisecond() {
+        // The host asks for the page before its oldest message's time (exclusive): a page
+        // that started inside a run of same-time messages lost the rest of that run.
+        let root = tempdir("msgstore");
+        let mut s = MsgStore::open(&root, "100");
+        for n in 0..6 {
+            let mut m = msg("7", n);
+            m.ts_ms = if (1..=4).contains(&n) {
+                2_000
+            } else {
+                1_000 + n
+            };
+            s.put(&m).unwrap();
+        }
+        let mut before = None;
+        let mut seen = Vec::new();
+        loop {
+            let (page, start) = s.page("7", before, 2);
+            assert!(
+                !page.is_empty() || start,
+                "an empty page that is not the start"
+            );
+            seen.extend(page.iter().map(|m| m.id.clone()));
+            if start {
+                break;
+            }
+            before = Some(page.first().unwrap().ts_ms);
+        }
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen, ["m0", "m1", "m2", "m3", "m4", "m5"]);
     }
 
     #[test]
