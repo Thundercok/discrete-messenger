@@ -90,9 +90,12 @@ pub fn home_dir() -> PathBuf {
     PathBuf::from(env::var("HOME").unwrap_or_else(|_| ".".into()))
 }
 
+/// `s` lowercased without Vietnamese marks, precomposed ("ễ") or decomposed ("e" and
+/// combining marks, as Unikey's "Unicode tổ hợp" and macOS file names write them).
 pub fn fold_vi(s: &str) -> String {
     s.to_lowercase()
         .chars()
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
         .map(|c| match c {
             'á' | 'à' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ắ' | 'ằ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ấ' | 'ầ'
             | 'ẩ' | 'ẫ' | 'ậ' => 'a',
@@ -343,5 +346,16 @@ mod search_tests {
             !finds("đa", "Team Đà Nẵng"),
             "đa and đà differ once marks are typed"
         );
+    }
+
+    /// Decomposed text (Unikey's "Unicode tổ hợp", file names from macOS) carries its
+    /// marks as separate combining characters; typed without marks it is found too.
+    #[test]
+    fn decomposed_marks_fold_away() {
+        let finds =
+            |typed: &str, name: &str| search_form(typed, name).contains(&typed.to_lowercase());
+        assert!(finds("nguyen", "Nguye\u{302}\u{303}n Va\u{306}n"));
+        assert!(finds("bao cao", "Ba\u{301}o ca\u{301}o.pdf"));
+        assert!(!finds("nguyen", "Nguyet"));
     }
 }
