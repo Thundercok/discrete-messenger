@@ -706,7 +706,8 @@ impl Decoder {
     }
 }
 
-/// Reads lines up to `MAX_LINE` and forwards decoded events until EOF.
+/// Reads lines and forwards decoded events until EOF. A line over `MAX_LINE` or not UTF-8 is
+/// reported by length and skipped (protocol: "reports it by length only and keeps going").
 /// What the reader thread hands over: the event and when its line was read, so the time
 /// from the connector to the screen can be measured.
 pub type Timed = (Instant, HostEvent);
@@ -714,43 +715,69 @@ pub type Timed = (Instant, HostEvent);
 pub fn pump<R: Read>(reader: R, tx: &Sender<Timed>) {
     let mut reader = BufReader::new(reader);
     let mut decoder = Decoder::default();
-    let mut buf = String::new();
+    let mut line = Vec::new();
     loop {
-        buf.clear();
-        let n = match (&mut reader).take(MAX_LINE).read_line(&mut buf) {
-            Ok(0) => return,
-            Ok(n) => n,
-            Err(e) => {
+        line.clear();
+        // Bytes of this line, kept or not: a line over `MAX_LINE` is skipped, not fatal.
+        let mut len = 0usize;
+        let mut ended = false;
+        while !ended {
+            let buf = match reader.fill_buf() {
+                Ok([]) if len == 0 => return,
+                Ok([]) => break,
+                Ok(b) => b,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    let _ = tx.send((
+                        Instant::now(),
+                        HostEvent::ProtocolError {
+                            line_len: 0,
+                            error: e.to_string(),
+                        },
+                    ));
+                    return;
+                }
+            };
+            let (chunk, used) = match buf.iter().position(|&b| b == b'\n') {
+                Some(i) => {
+                    ended = true;
+                    (&buf[..i], i + 1)
+                }
+                None => (buf, buf.len()),
+            };
+            len += chunk.len();
+            if len as u64 <= MAX_LINE {
+                line.extend_from_slice(chunk);
+            }
+            reader.consume(used);
+        }
+        let out = if len as u64 > MAX_LINE {
+            HostEvent::ProtocolError {
+                line_len: len,
+                error: "line too long".into(),
+            }
+        } else {
+            let Ok(text) = std::str::from_utf8(&line) else {
                 let _ = tx.send((
                     Instant::now(),
                     HostEvent::ProtocolError {
-                        line_len: 0,
-                        error: e.to_string(),
+                        line_len: len,
+                        error: "line is not UTF-8".into(),
                     },
                 ));
-                return;
+                continue;
+            };
+            let text = text.trim();
+            if text.is_empty() {
+                continue;
             }
+            decoder
+                .decode(text)
+                .unwrap_or_else(|error| HostEvent::ProtocolError {
+                    line_len: text.len(),
+                    error,
+                })
         };
-        if !buf.ends_with('\n') && n as u64 == MAX_LINE {
-            let _ = tx.send((
-                Instant::now(),
-                HostEvent::ProtocolError {
-                    line_len: n,
-                    error: "line too long".into(),
-                },
-            ));
-            return;
-        }
-        let line = buf.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let out = decoder
-            .decode(line)
-            .unwrap_or_else(|error| HostEvent::ProtocolError {
-                line_len: line.len(),
-                error,
-            });
         if tx.send((Instant::now(), out)).is_err() {
             return;
         }
@@ -1136,6 +1163,42 @@ mod tests {
                 assert!(!error.contains("secret-ish"));
             }
         }
+    }
+
+    /// An over-long line or one that is not UTF-8 is reported by length and skipped; the
+    /// lines after it still arrive (the reader used to stop, as if the connector had exited).
+    #[test]
+    fn the_reader_skips_an_over_long_or_non_utf8_line_and_keeps_going() {
+        let mut input = Vec::new();
+        input.extend_from_slice(HELLO.as_bytes());
+        input.push(b'\n');
+        input.extend(std::iter::repeat_n(b'x', MAX_LINE as usize + 10));
+        input.push(b'\n');
+        input.extend_from_slice(
+            b"{\"v\":1,\"event\":\"status\",\"status\":\"connected\",\"detail\":\"\xff\"}\n",
+        );
+        input.extend_from_slice(br#"{"v":1,"event":"status","status":"connected"}"#);
+        input.push(b'\n');
+        let (tx, rx) = std::sync::mpsc::channel();
+        pump(&input[..], &tx);
+        let got: Vec<HostEvent> = rx.try_iter().map(|(_, e)| e).collect();
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert!(matches!(got[0], HostEvent::Hello { .. }));
+        assert!(
+            matches!(&got[1], HostEvent::ProtocolError { line_len, error }
+                if *line_len > MAX_LINE as usize && error == "line too long"),
+            "{:?}",
+            got[1]
+        );
+        assert!(
+            matches!(&got[2], HostEvent::ProtocolError { error, .. } if error.contains("UTF-8")),
+            "{:?}",
+            got[2]
+        );
+        assert!(matches!(
+            got[3],
+            HostEvent::Event(ConnectorEvent::Status { .. })
+        ));
     }
 
     #[test]
