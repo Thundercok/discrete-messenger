@@ -218,7 +218,8 @@ usage: $SELF [command]
   $SELF [CHAT]              start the TUI, opening CHAT if given (part of a name)
   $SELF --only P [CHAT]     the same, with only platform P's chats (messenger)
   $SELF -s [CHAT]           the same, full screen (-l 16: a taller dock, 6-24 lines)
-  $SELF web [--port N]      the same in the browser (Ctrl+C stops)
+  $SELF web [--port N]      the same in the browser (Ctrl+C stops); prints and opens a URL
+                            whose #k= part is the key to this session: do not share it
   $SELF doctor              setup and sign-in report for bug reports (no secrets)
   $SELF logout [--force]    remove the encrypted-chat device, then delete the session,
                             keys and the sign-in browser profile
@@ -229,7 +230,8 @@ usage: $SELF [command]
 
 Environment: DM_MESSENGER_SESSION (session file, now $(session_file)),
 DM_CONNECTOR_LOG, DM_PINS, DM_CHROME, DM_LOGIN_TIMEOUT, DM_NOTIFY, DM_BELL,
-DM_READ_RECEIPTS (the older AIO_ names still work). README, section Settings, says what each does.
+DM_READ_RECEIPTS (the older AIO_ names still work). README, section Settings, says what
+each does.
 EOF
 }
 

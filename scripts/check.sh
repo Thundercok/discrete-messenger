@@ -1,17 +1,28 @@
 #!/bin/sh
 # Runs every test suite and lint in the repository. Exits non-zero on the first failure.
+# With arguments, only those parts: connector, tui, launcher, web (CI runs them as jobs).
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 export CARGO_NET_GIT_FETCH_WITH_CLI=true
 
 step() { printf '\n== %s\n' "$*"; }
+PARTS=" ${*:-connector tui launcher web} "
+for p in $PARTS; do
+  case $p in connector | tui | launcher | web) ;; *) echo "unknown part: $p" >&2; exit 64 ;; esac
+done
+want() { case $PARTS in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 
+if want connector; then
 step "connector (connectors/messenger, Rust 1.100 via rust-toolchain.toml)"
 (cd "$ROOT/connectors/messenger" && cargo fmt --check && cargo test && cargo clippy --all-targets -- -D warnings)
+fi
 
+if want tui; then
 step "TUI (tui)"
 (cd "$ROOT/tui" && cargo fmt --check && cargo test && cargo clippy --all-targets -- -D warnings)
+fi
 
+if want launcher; then
 step "launcher syntax"
 if command -v zsh >/dev/null 2>&1; then
   L="$ROOT/discreet-messenger"
@@ -131,15 +142,21 @@ if command -v zsh >/dev/null 2>&1; then
   [ "$out" = "$new" ] || { echo "aio-messenger path printed: $out"; exit 1; }
   grep -q 'is now discreet-messenger' "$h/err" || { echo "shim said: $(cat "$h/err")"; exit 1; }
   rm -rf "$h"
+elif [ -n "${CI:-}" ]; then
+  echo "zsh not found: CI must check the launcher" >&2
+  exit 1
 else
   echo "skipped: zsh not found"
 fi
+fi
 
+if want web; then
 step "web (web)"
 if command -v node >/dev/null 2>&1; then
   (cd "$ROOT/web" && npm ci && npm run lint && npm test && npm run build)
 else
   echo "web: skipped (no node)"
+fi
 fi
 
 printf '\nall checks passed\n'

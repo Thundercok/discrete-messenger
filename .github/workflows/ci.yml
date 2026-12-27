@@ -1,5 +1,6 @@
 name: CI
 
+# Each job runs one part of scripts/check.sh, the same runner used locally.
 on:
   push:
     branches: [main]
@@ -12,39 +13,41 @@ jobs:
   connector:
     name: Messenger connector (Rust 1.100, edition 2024)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: connectors/messenger
     steps:
       - uses: actions/checkout@v4
       # Matches connectors/messenger/rust-toolchain.toml (messenger-client needs 1.100).
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.0
-          components: rustfmt
-      - run: cargo fmt --check
-      - run: cargo test --locked
+          components: rustfmt, clippy
+      - run: sh scripts/check.sh connector
 
   tui:
     name: TUI and web bridge (Rust stable)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: tui
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
-      - run: cargo fmt --check
-      - run: cargo test --locked
+          components: rustfmt, clippy
+      - run: sh scripts/check.sh tui
+
+  launcher:
+    name: Launcher (zsh)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y zsh
+      # The launcher builds the connector (1.100, from its rust-toolchain.toml) and the TUI.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sh scripts/check.sh launcher
 
   web:
     name: Web UI (Node 22)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -52,7 +55,4 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: npm ci --no-audit --no-fund
-      - run: npm run lint
-      - run: npm test
-      - run: npm run build
+      - run: sh scripts/check.sh web

@@ -192,7 +192,10 @@ scripts/build-app.sh        # Packages dist/Budget 2027.app
 Run the entire repository verification suite (connector tests + clippy, TUI tests + clippy, launcher tests, and web `tsc` + Vitest + production build):
 
 ```sh
-sh scripts/check.sh
+sh scripts/check.sh              # everything
+sh scripts/check.sh tui web      # only some parts: connector, tui, launcher, web
 ```
+
+CI (`.github/workflows/ci.yml`) runs the same four parts as separate jobs on every push to `main`.
 
 > **Licensing note:** The Messenger connector (`connectors/messenger/`) is licensed under **AGPL-3.0-only** and runs as a separate child process speaking JSON-lines over stdin/stdout (see [docs/connector-protocol.md](docs/connector-protocol.md)). Fluent UI System Icons bundled in `web/` are MIT-licensed (see [web/public/THIRD_PARTY.md](web/public/THIRD_PARTY.md)).
