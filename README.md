@@ -110,7 +110,7 @@ Messenger's 1:1 chats (and some groups) are end-to-end encrypted. The connector 
 - **What works:** receive, send, reply, react, edit and unsend your own messages, read receipts, typing, in 1:1 chats and encrypted groups.
 - **Placeholders:** attachments show by kind and name only (open them in the Messenger app); a message that cannot be decrypted shows a placeholder and the sender's device is asked to send it again.
 - **History:** only messages this app received or sent. Earlier ones stay in the Messenger app.
-- **Contacts' keys:** trusted on first use. When a contact's encryption key changes (new phone, reinstall, or an attacker), the new key is accepted and only written to the connector log; the app shows no notice yet, and there is no safety-number check.
+- **Contacts' keys:** trusted on first use. When a contact's encryption key changes (new phone, reinstall, or an attacker), the new key is accepted, written to the connector log and shown as a notice in that chat (not kept after a restart); there is no safety-number check.
 - **Trade-off:** encrypted messages are stored **in plain text** on this computer (`~/.local/share/discreet-messenger/messenger/e2ee-messages/`, mode `0600`) so restarts keep them. Disappearing messages are never stored.
 - **Logout:** `./discreet-messenger logout` removes the device from Messenger, then deletes its keys (including keys of a device Messenger rejected earlier), those messages, the session and the sign-in browser profile. Offline, it deletes nothing; `logout --force` deletes anyway, and the device then stays listed in Messenger's settings until you remove it there.
 

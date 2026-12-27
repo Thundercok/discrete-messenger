@@ -591,6 +591,22 @@ impl Bridge {
         let (meta, decoded) = match ev {
             Inbound::Message(m) => (m.meta, Some(m.decoded)),
             Inbound::Undecryptable(meta) => (meta, None),
+            Inbound::KeyChanged(meta) => {
+                let (conversation, _) = conversation_for(&meta.chat, dir, meta.ts_ms);
+                let mut notice = meta.clone();
+                notice.id = format!("{}~key", meta.id);
+                let msg = self.wire(
+                    &notice,
+                    conversation,
+                    WireContent::Unsupported {
+                        kind: "key_changed".into(),
+                    },
+                    None,
+                    dir,
+                );
+                out.events.push(WireEvent::Received { message: msg });
+                return out;
+            }
             Inbound::Read { chat, reader, ids } => {
                 out.events.extend(self.read_by(&chat, &reader, &ids, dir));
                 return out;
@@ -1188,6 +1204,30 @@ mod tests {
             }]
         );
         assert_eq!(b.next_deadline(), None);
+    }
+
+    #[test]
+    fn a_contacts_key_change_is_a_notice_in_their_chat() {
+        let (mut b, root) = bridge("bridge");
+        let mut d = dir();
+        let out = b.on_inbound(
+            Inbound::KeyChanged(meta("m9", "200@msgr", "200.0:1@msgr", false)),
+            &mut d,
+            Instant::now(),
+            TS,
+        );
+        let shown = received(&out);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].id, "m9~key");
+        assert_eq!(shown[0].conversation, "7");
+        assert_eq!(
+            shown[0].content,
+            WireContent::Unsupported {
+                kind: "key_changed".into()
+            }
+        );
+        // A notice, not a message: never stored, so never read-receipted.
+        assert_eq!(MsgStore::open(&root, "100").get("7", "m9~key"), None);
     }
 
     #[test]

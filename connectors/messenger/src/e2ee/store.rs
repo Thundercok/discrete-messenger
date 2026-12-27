@@ -139,6 +139,8 @@ pub struct Identities {
     pair: IdentityKeyPair,
     reg: u32,
     known: HashMap<ProtocolAddress, IdentityKey>,
+    /// Contacts whose key was replaced since the last `take_identity_changes`.
+    changed: Vec<ProtocolAddress>,
 }
 pub struct PreKeys(HashMap<u32, KeyPair>);
 pub struct SignedKeys {
@@ -326,6 +328,7 @@ impl Store {
                 pair: IdentityKeyPair::new(IdentityKey::new(ident.public_key), ident.private_key),
                 reg: d.registration_id,
                 known: identities_from(&d.identities)?,
+                changed: Vec::new(),
             },
             prekeys: PreKeys(prekeys),
             signed: signed_from(d.signed_prekey.id, pair_from(&d.signed_prekey.pair)?, sig)?,
@@ -365,6 +368,7 @@ impl Store {
                 pair,
                 reg,
                 known: HashMap::new(),
+                changed: Vec::new(),
             },
             prekeys: PreKeys(HashMap::new()),
             signed: signed_from(1, spk, sig)?,
@@ -613,6 +617,12 @@ impl Store {
         .expect("our own bundle is well formed")
     }
 
+    /// Contacts whose key changed since the last call (trust on first use stays: the new
+    /// key is used; the caller shows that it changed).
+    pub fn take_identity_changes(&mut self) -> Vec<ProtocolAddress> {
+        std::mem::take(&mut self.identities.changed)
+    }
+
     pub fn has_session(&self, addr: &ProtocolAddress) -> bool {
         self.sessions.0.contains_key(addr)
     }
@@ -660,6 +670,7 @@ impl IdentityKeyStore for Identities {
         Ok(match self.known.insert(address.clone(), *identity) {
             Some(previous) if previous != *identity => {
                 elog!("identity changed for {}", h8(address.name()));
+                self.changed.push(address.clone());
                 IdentityChange::ReplacedExistingWithKeys {
                     previous,
                     current: *identity,

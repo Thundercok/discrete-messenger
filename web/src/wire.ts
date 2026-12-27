@@ -153,6 +153,8 @@ export interface BridgeState {
 export const UNDECRYPTABLE_TEXT =
   "Waiting for this message… it appears when the sender's phone resends it";
 export const UNSENT_TEXT = 'Message unsent';
+export const KEY_CHANGED_TEXT =
+  "Their encryption key changed (new phone, reinstall, or someone else's key). Check with them another way before sending anything private.";
 export const E2EE_UNCONFIRMED_REASON =
   'Encrypted chat. Not confirmed yet: open it again in a moment, or set up encrypted chats in Settings.';
 
@@ -254,6 +256,9 @@ function mapWireMsgContent(wm: WireMsg): {
     }
     if (wm.text === '[unsent]') {
       return { text: UNSENT_TEXT, unsent: true };
+    }
+    if (wm.text === '[key_changed]') {
+      return { text: KEY_CHANGED_TEXT };
     }
   }
   return { text: wm.text };

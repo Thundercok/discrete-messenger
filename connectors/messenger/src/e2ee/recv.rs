@@ -47,6 +47,9 @@ pub enum Inbound {
         reader: Jid,
         ids: Vec<String>,
     },
+    /// The sender's encryption key is not the one seen before (new phone, reinstall, or a
+    /// substituted key). Shown as a notice in the chat; the message itself still shows.
+    KeyChanged(Meta),
     /// Someone else started or stopped typing in `chat`.
     Typing {
         chat: Jid,
@@ -449,8 +452,13 @@ pub async fn handle_message(
             }
         }
     }
+    // A key replaced while handling this message is this sender's: shown in this chat.
+    let key_changed = !store.take_identity_changes().is_empty();
     if failed && events.is_empty() {
         events.push(Inbound::Undecryptable(meta.clone()));
+        if key_changed {
+            events.push(Inbound::KeyChanged(meta.clone()));
+        }
         let count = retry_in_msg + 1;
         let mut replies = Vec::new();
         if count < MAX_RETRIES {
@@ -463,6 +471,9 @@ pub async fn handle_message(
     }
     if !decrypted {
         return (events, vec![ack_for(n)]);
+    }
+    if key_changed {
+        events.push(Inbound::KeyChanged(meta.clone()));
     }
     let kind = if !meta.from_me {
         "inactive"
@@ -919,6 +930,11 @@ mod tests {
         let (events, _) =
             handle_message(&stanza("E2", "200.0:3@msgr", None, enc), &mut ours, "100").await;
         assert_eq!(text_of(&events[0]), "after");
+        assert!(
+            matches!(&events[1..], [Inbound::KeyChanged(m)] if m.id == "E2"),
+            "the key change is shown: {events:?}"
+        );
+        assert!(ours.take_identity_changes().is_empty(), "reported once");
     }
 
     #[test]

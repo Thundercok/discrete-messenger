@@ -3,6 +3,7 @@ import {
   applyServerMsg,
   E2EE_UNCONFIRMED_REASON,
   emptyBridgeState,
+  KEY_CHANGED_TEXT,
   mapWireChat,
   UNDECRYPTABLE_TEXT,
   UNSENT_TEXT,
@@ -140,6 +141,17 @@ describe('E2EE wire updates', () => {
     });
     expect(list[2].undecryptable).toBeUndefined();
     expect(list[2].unsent).toBeUndefined();
+  });
+
+  it("maps a contact's key change notice to readable text", () => {
+    const s = applyServerMsg(emptyBridgeState(), {
+      type: 'incoming',
+      chat: 'c1',
+      message: makeWireMsg({ id: 'm1~key', kind: 'unsupported', text: '[key_changed]' }),
+    });
+    const notice = s.messagesByChat['c1'][0];
+    expect(notice.text).toBe(KEY_CHANGED_TEXT);
+    expect(notice.undecryptable).toBeUndefined();
   });
 
   it('an incoming message with the id of an undecryptable placeholder replaces it', () => {

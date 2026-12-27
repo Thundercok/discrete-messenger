@@ -1087,6 +1087,11 @@ pub fn unsupported_label(kind: &str) -> String {
         "share" => "[a shared post or link: open Messenger to see it]".into(),
         "sticker" => "[a sticker]".into(),
         "undecryptable" => "[Couldn't show this message]".into(),
+        "key_changed" => {
+            "[Their encryption key changed (new phone, reinstall, or someone else's key): \
+             check with them another way before sending anything private]"
+                .into()
+        }
         "no_text" => {
             "[no text: a call, poll or other item this app cannot show yet; open Messenger]".into()
         }
@@ -1803,6 +1808,7 @@ mod tests {
         assert_eq!(unsupported_label("sticker"), "[a sticker]");
         assert!(unsupported_label("no_text").contains("call, poll"));
         assert_eq!(unsupported_label("story"), "[not shown here: story]");
+        assert!(unsupported_label("key_changed").contains("encryption key changed"));
     }
 
     /// A `Direct` whose connector only writes down the lines it is given.
