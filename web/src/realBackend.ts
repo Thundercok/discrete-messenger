@@ -11,6 +11,7 @@ import type {
 import {
   applyServerMsg,
   emptyBridgeState,
+  pushError,
   WEB_ID_PREFIX,
   type BridgeState,
   type ClientMsg,
@@ -152,10 +153,11 @@ export class RealBackend implements Backend {
       connectionState: 'signed_out',
       statusCode: 'bad_request',
       statusText: text,
-      lastErrors: [
-        ...this.state.lastErrors,
-        { ts: Date.now(), code: 'bad_request', text },
-      ],
+      lastErrors: pushError(this.state.lastErrors, {
+        ts: Date.now(),
+        code: 'bad_request',
+        text,
+      }),
     };
   }
 

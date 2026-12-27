@@ -340,7 +340,7 @@ function keepRefused(
   return [...page, ...kept].sort((a, b) => a.timestamp - b.timestamp);
 }
 
-function pushError(
+export function pushError(
   errors: BackendErrorEntry[],
   entry: BackendErrorEntry,
 ): BackendErrorEntry[] {
