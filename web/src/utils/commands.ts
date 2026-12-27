@@ -100,6 +100,21 @@ export const MUTE_DURATIONS: Record<string, { ms: number; label: string }> = {
   '1d': { ms: 24 * 60 * 60_000, label: '1d' },
 };
 
+/**
+ * `/mute`'s argument, as the TUI reads it: none or `forever` mutes until unmuted, else a
+ * whole number of minutes, hours or days (`15m`, `1h`, `2d`) up to a year. Null: refused.
+ */
+export function parseMuteArg(arg: string): { ms: number | null; label: string } | null {
+  const a = arg.trim().toLowerCase();
+  if (a === '' || a === 'forever') return { ms: null, label: 'until you unmute' };
+  const m = /^(\d+)([mhd])$/.exec(a);
+  if (!m) return null;
+  const unit = { m: 60_000, h: 3_600_000, d: 86_400_000 }[m[2] as 'm' | 'h' | 'd'];
+  const ms = Number(m[1]) * unit;
+  if (ms < 1 || ms > 365 * 86_400_000) return null;
+  return { ms, label: `${Number(m[1])}${m[2]}` };
+}
+
 const URL_RE = /https?:\/\/[^\s<>"]+/gi;
 
 const count = (s: string, c: string) => s.split(c).length - 1;
@@ -212,7 +227,7 @@ export const HELP_LINES: string[] = [
   '  /link [N]              Inspect & copy link on #N (or latest link)',
   '  /copy [N]              Copy text of message #N',
   '  /find TEXT             Search messages in current chat (Vietnamese mark-aware)',
-  '  /mute [15m|8h|1d]      Mute current chat (indefinitely if duration omitted)',
+  '  /mute [15m|1h|8h|1d]   Mute current chat (until /unmute if omitted or forever)',
   '  /unmute                Unmute current chat',
   '  /pin  /unpin           Pin or unpin current chat',
   '  /older  /more          Load older messages or load more chats',

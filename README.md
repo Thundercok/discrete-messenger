@@ -141,7 +141,7 @@ Messenger's 1:1 chats (and some groups) are end-to-end encrypted. The connector 
 | `/o [N]` / `/s [N]` | Open or save attachment to `~/Downloads/messenger` |
 | `/link [N]` / `/copy [N]` | Open link in browser or copy message text (pbcopy / wl-copy / xclip / OSC 52) |
 | `/find TEXT` | Vietnamese accent-insensitive search in loaded messages |
-| `/mute [15m\|8h\|1d]` / `/unmute` | Mute or unmute chat |
+| `/mute [15m\|1h\|8h\|1d\|forever]` / `/unmute` | Mute (any whole number of minutes, hours or days up to a year; none or `forever` until unmuted) or unmute chat |
 | `/pin` / `/unpin` | Pin chat to the top of the list |
 | `/older` / `/more` | Load earlier messages / older chats |
 | `/retry` / `/reconnect` / `/status` | Retry failed send, restart connector, or inspect status |

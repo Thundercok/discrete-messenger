@@ -51,6 +51,7 @@ import {
   HELP_LINES,
   KNOWN_COMMANDS,
   MUTE_DURATIONS,
+  parseMuteArg,
   parseComposerInput,
   parsePositiveIndex,
   resolveMessageFromEnd,
@@ -983,18 +984,13 @@ export function App() {
       }
 
       case 'mute': {
-        if (!rest) {
-          backend.muteChat(activeChat.id, null);
-          showInfo('Muted chat.');
-          return true;
-        }
-        const preset = MUTE_DURATIONS[rest.toLowerCase()];
-        if (!preset) {
-          showError('Usage: /mute [15m|8h|1d]');
+        const mute = parseMuteArg(rest);
+        if (!mute) {
+          showError('Usage: /mute [15m|1h|8h|1d|forever]');
           return false;
         }
-        backend.muteChat(activeChat.id, preset.ms);
-        showInfo(`Muted chat for ${preset.label}.`);
+        backend.muteChat(activeChat.id, mute.ms);
+        showInfo(mute.ms === null ? 'Muted chat.' : `Muted chat for ${mute.label}.`);
         return true;
       }
 
