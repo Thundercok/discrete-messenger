@@ -37,8 +37,8 @@ Toggle off Sheet View in Settings for a clean dark/light web messenger, or stay 
 ## Highlights
 
 - **Three ways to run:**
-  - **Native macOS Desktop App** (`dist/Budget 2027.app`, built via `sh scripts/build-app.sh`): standalone `NSWindow` + `WKWebView`, Dock icon, native `Cmd+C/V/Q`, ephemeral local port (`--port 0`), zero browser tab.
-  - **Guarded Web App** (`./discreet-messenger web`): serves the React UI on `127.0.0.1:47913` with an Origin check and one-time 32-byte `#k=` handshake key.
+  - **Native macOS Desktop App** (`dist/Budget 2027.app`, built via `sh scripts/build-app.sh`): standalone `NSWindow` + `WKWebView`, Dock icon, native `Cmd+C/V/Q`, fixed local port `47913` (keeps the page's origin and saved settings between launches), zero browser tab.
+  - **Guarded Web App** (`./discreet-messenger web`): serves the React UI on `127.0.0.1:47913` with an Origin check and a per-launch 32-byte `#k=` key (valid until the bridge stops).
   - **Keyboard-Driven Terminal TUI** (`./discreet-messenger`): docked inline or full-screen (`-s`), built with `ratatui`.
 - **Disguise-first UX:**
   - Instant cover on **`Esc`**, browser tab switch (`visibilitychange`), or 2 minutes idle; customizable return chord (default **`Ctrl+Shift+Space`**).
@@ -49,7 +49,8 @@ Toggle off Sheet View in Settings for a clean dark/light web messenger, or stay 
   - Reply, 6 quick reactions, edit, unsend, delete-for-me, retry failed sends, mute (`15m`/`1h`/`8h`/`1d`/indefinite), pin chats, typing indicators, and read receipts.
   - In-app Chrome sign-in and sign-out directly from the web/desktop UI or CLI.
 - **Current scope & roadmap:**
-  - **Works today:** Facebook Messenger, plain group chats and end-to-end encrypted 1:1 and group chats (see [Encrypted Chats](#encrypted-chats)).
+  - **Works today:** Facebook Messenger plain group chats.
+  - **Implemented, not yet verified on a real account end to end:** end-to-end encrypted 1:1 and group chats (see [Encrypted Chats](#encrypted-chats)). Offline tests cover them; live, only receiving was proven (spike, 2026-12-24, [report](docs/messenger-e2ee-spike-report.md)). Rows 32a–32q of the [real-account checklist](docs/messenger-checklist.md) are still empty.
   - **Planned:** Discord connector alongside Messenger.
 
 ---
@@ -109,8 +110,9 @@ Messenger's 1:1 chats (and some groups) are end-to-end encrypted. The connector 
 - **What works:** receive, send, reply, react, edit and unsend your own messages, read receipts, typing, in 1:1 chats and encrypted groups.
 - **Placeholders:** attachments show by kind and name only (open them in the Messenger app); a message that cannot be decrypted shows a placeholder and the sender's device is asked to send it again.
 - **History:** only messages this app received or sent. Earlier ones stay in the Messenger app.
+- **Contacts' keys:** trusted on first use. When a contact's encryption key changes (new phone, reinstall, or an attacker), the new key is accepted and only written to the connector log; the app shows no notice yet, and there is no safety-number check.
 - **Trade-off:** encrypted messages are stored **in plain text** on this computer (`~/.local/share/discreet-messenger/messenger/e2ee-messages/`, mode `0600`) so restarts keep them. Disappearing messages are never stored.
-- **Logout:** `./discreet-messenger logout` removes the device from Messenger, then deletes its keys, those messages and the session. Offline, it deletes nothing; `logout --force` deletes anyway, and the device then stays listed in Messenger's settings until you remove it there.
+- **Logout:** `./discreet-messenger logout` removes the device from Messenger, then deletes its keys (including keys of a device Messenger rejected earlier), those messages, the session and the sign-in browser profile. Offline, it deletes nothing; `logout --force` deletes anyway, and the device then stays listed in Messenger's settings until you remove it there.
 
 ---
 
@@ -119,9 +121,9 @@ Messenger's 1:1 chats (and some groups) are end-to-end encrypted. The connector 
 - **Zero password handling:** Sign-in opens a real Chrome window on `messenger.com`. You complete password, 2FA, and checkpoints directly with Meta; only the resulting session cookies are saved atomically with mode `0600`.
 - **Single-holder session lock:** `session.json.lock` prevents the TUI and web app from fighting over the same Messenger session.
 - **Guarded local bridge:**
-  - Binds `127.0.0.1` only (never `0.0.0.0`).
+  - Binds `127.0.0.1` only (never `0.0.0.0`); the Vite dev server (`npm run dev`) does the same.
   - WebSocket `/ws` enforces an exact `Origin: http://127.0.0.1:<port>` check and requires a constant-time verified 32-byte random key (`{"type":"hello","key":"..."}`) within 5 seconds.
-  - The key travels only in `#k=` (stripped immediately via `history.replaceState` into `sessionStorage`) and is never logged.
+  - The key travels only in `#k=` (stripped immediately via `history.replaceState` into `sessionStorage`); it is never written to a log file. The launcher prints the URL with the key once in your terminal.
   - Opening a second tab cleanly replaces the first (`replaced`), stopping reconnect loops.
   - Logs and errors never contain cookies, keys, tokens, or message plaintext.
 
@@ -167,7 +169,7 @@ Diagnostics and maintenance:
 ```sh
 ./discreet-messenger doctor   # toolchain, browser, session check, log summary (no secrets)
 ./discreet-messenger check    # verify saved session is still accepted
-./discreet-messenger logout   # delete saved session
+./discreet-messenger logout   # remove the encrypted-chat device, then delete keys, stored messages, session and browser profile
 ```
 
 ---
@@ -190,4 +192,4 @@ Run the entire repository verification suite (connector tests + clippy, TUI test
 sh scripts/check.sh
 ```
 
-> **Licensing note:** The Messenger connector (`connectors/messenger/`) is licensed under **AGPL-3.0-only** and runs as a separate child process speaking JSON-lines over stdin/stdout (see [docs/connector-protocol.md](docs/connector-protocol.md)). Fluent UI System Icons bundled in `web/` are MIT-licensed (see [web/THIRD_PARTY.md](web/THIRD_PARTY.md)).
+> **Licensing note:** The Messenger connector (`connectors/messenger/`) is licensed under **AGPL-3.0-only** and runs as a separate child process speaking JSON-lines over stdin/stdout (see [docs/connector-protocol.md](docs/connector-protocol.md)). Fluent UI System Icons bundled in `web/` are MIT-licensed (see [web/public/THIRD_PARTY.md](web/public/THIRD_PARTY.md)).
