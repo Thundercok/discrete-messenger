@@ -1041,13 +1041,28 @@ impl Direct {
     }
 }
 
+/// `raw` without the punctuation that ends the sentence around it; a closing bracket stays
+/// when the link opened it ("…/wiki/Foo_(bar)"). The web UI's `trimLink` does the same.
+fn trim_link(raw: &str) -> &str {
+    let mut link = raw;
+    loop {
+        let count = |c: char| link.matches(c).count();
+        link = match link.chars().last() {
+            Some('.' | ',' | '!' | '?' | '\'' | ';' | ':') => &link[..link.len() - 1],
+            Some(')') if count(')') > count('(') => &link[..link.len() - 1],
+            Some(']') if count(']') > count('[') => &link[..link.len() - 1],
+            _ => return link,
+        };
+    }
+}
+
 /// The http(s) links in a message's text, in order. Trailing punctuation that usually
 /// closes a sentence is not part of a link.
 pub fn links(text: &str) -> Vec<String> {
     text.split(|c: char| c.is_whitespace() || c == '<' || c == '>' || c == '"')
         .filter_map(|w| {
             let start = w.find("https://").or_else(|| w.find("http://"))?;
-            let link = w[start..].trim_end_matches(['.', ',', ')', ']', '!', '?', '\'', ';', ':']);
+            let link = trim_link(&w[start..]);
             let ok = link.len() > "https://".len()
                 && !link.chars().any(|c| c.is_control())
                 && link
@@ -1391,6 +1406,14 @@ mod tests {
         );
         assert!(links("ftp://x https:// javascript:alert(1) http:").is_empty());
         assert_eq!(links("<https://a.b/c>"), ["https://a.b/c"]);
+        // A closing bracket the link opened is part of it.
+        assert_eq!(
+            links("xem https://en.wikipedia.org/wiki/Foo_(bar), và (https://vi.wikipedia.org/wiki/A_(b))."),
+            [
+                "https://en.wikipedia.org/wiki/Foo_(bar)",
+                "https://vi.wikipedia.org/wiki/A_(b)"
+            ]
+        );
     }
 
     #[test]

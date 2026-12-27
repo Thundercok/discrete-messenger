@@ -100,7 +100,37 @@ export const MUTE_DURATIONS: Record<string, { ms: number; label: string }> = {
   '1d': { ms: 24 * 60 * 60_000, label: '1d' },
 };
 
-const URL_RE = /https?:\/\/[^\s<>()]+/i;
+const URL_RE = /https?:\/\/[^\s<>"]+/gi;
+
+const count = (s: string, c: string) => s.split(c).length - 1;
+
+/**
+ * `raw` without the punctuation that ends the sentence around it: a closing bracket stays
+ * when the link opened it ("…/wiki/Foo_(bar)"). Same rule as the TUI's `links`.
+ */
+function trimLink(raw: string): string {
+  let link = raw;
+  for (;;) {
+    const last = link.slice(-1);
+    if (last !== '' && '.,!?;:\''.includes(last)) {
+      link = link.slice(0, -1);
+    } else if (last === ')' && count(link, ')') > count(link, '(')) {
+      link = link.slice(0, -1);
+    } else if (last === ']' && count(link, ']') > count(link, '[')) {
+      link = link.slice(0, -1);
+    } else {
+      return link;
+    }
+  }
+}
+
+function firstLink(text: string): string | null {
+  for (const m of text.matchAll(URL_RE)) {
+    const link = trimLink(m[0]);
+    if (link.replace(/^https?:\/\//i, '').length > 0) return link;
+  }
+  return null;
+}
 
 export function extractMessageLink(msg: Message): {
   url: string;
@@ -115,11 +145,8 @@ export function extractMessageLink(msg: Message): {
       domain: msg.sharedLink.domain,
     };
   }
-  const match = URL_RE.exec(msg.text);
-  if (match) {
-    return { url: match[0] };
-  }
-  return null;
+  const url = firstLink(msg.text);
+  return url ? { url } : null;
 }
 
 export function extractCopyableText(msg: Message): string | null {
