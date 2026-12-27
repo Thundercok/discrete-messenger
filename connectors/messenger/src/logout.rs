@@ -61,7 +61,35 @@ fn delete_all(paths: &Paths, had_store: bool) -> Result<(), String> {
             Err(e) => return Err(format!("could not delete {}: {e}", dir.display())),
         }
     }
+    // Keys of a device the server rejected are archived beside the store as
+    // `<store name>.rejected-<secs>` (Store::archive_and_recreate): private keys too.
+    for old in rejected_archives(&paths.store) {
+        gone(&old)?;
+    }
     gone(&paths.store)
+}
+
+/// The archives `Store::archive_and_recreate` left beside `store`.
+fn rejected_archives(store: &Path) -> Vec<std::path::PathBuf> {
+    let (Some(dir), Some(name)) = (
+        store.parent().filter(|d| !d.as_os_str().is_empty()),
+        store.file_name().and_then(|n| n.to_str()),
+    ) else {
+        return Vec::new();
+    };
+    let prefix = format!("{name}.rejected-");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(&prefix))
+        })
+        .map(|e| e.path())
+        .collect()
 }
 
 /// The lines to print on success, or the error. `remove` asks the server to forget the
@@ -231,5 +259,26 @@ mod tests {
             .unwrap();
         assert!(!p.session.exists());
         assert!(!crate::e2ee::register::logged_out_marker(&p.store).exists());
+    }
+
+    #[tokio::test]
+    async fn archived_keys_of_a_rejected_device_are_deleted_too() {
+        let p = setup("logout-archived", false);
+        let name = p.store.file_name().unwrap().to_str().unwrap().to_owned();
+        let archived = p
+            .store
+            .with_file_name(format!("{name}.rejected-1766000000"));
+        std::fs::write(&archived, "{}").unwrap();
+        let other = p.store.with_file_name("e2ee-other.json.rejected-1");
+        std::fs::write(&other, "{}").unwrap();
+        logout_with(&p, "100", false, async |_: &mut Store| Ok(()))
+            .await
+            .unwrap();
+        assert!(all_gone(&p));
+        assert!(
+            !archived.exists(),
+            "an archived private key survived logout"
+        );
+        assert!(other.exists(), "another account's archive is not touched");
     }
 }
