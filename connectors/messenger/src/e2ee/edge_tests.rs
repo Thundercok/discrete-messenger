@@ -97,6 +97,41 @@ async fn a_replayed_prekey_message_after_a_restart_shows_nothing() {
     );
 }
 
+/// Byte range of field 4 (the signed message) in a serialized prekey message:
+/// one version byte, then protobuf fields.
+fn inner_message_range(ct: &[u8]) -> std::ops::Range<usize> {
+    fn varint(b: &[u8], i: &mut usize) -> usize {
+        let (mut v, mut shift) = (0usize, 0);
+        loop {
+            let x = b[*i];
+            *i += 1;
+            v |= ((x & 0x7f) as usize) << shift;
+            if x & 0x80 == 0 {
+                return v;
+            }
+            shift += 7;
+        }
+    }
+    let mut i = 1;
+    while i < ct.len() {
+        let key = varint(ct, &mut i);
+        match key & 7 {
+            0 => {
+                varint(ct, &mut i);
+            }
+            2 => {
+                let len = varint(ct, &mut i);
+                if key >> 3 == 4 {
+                    return i..i + len;
+                }
+                i += len;
+            }
+            w => panic!("unexpected wire type {w}"),
+        }
+    }
+    panic!("no signed message in the prekey message")
+}
+
 // --- tampering, truncation, wrong key -----------------------------------------------------
 
 #[tokio::test]
@@ -104,12 +139,21 @@ async fn a_tampered_ciphertext_is_a_placeholder_and_the_session_survives() {
     let (_, mut ours, mut peer) = established("tamper").await;
     for at in [0usize, 5, usize::MAX] {
         let (kind, mut ct) = peer.enc("secret").await;
-        let i = if at == usize::MAX {
-            ct.len() - 1
+        // A prekey message wraps the signed message in an unauthenticated protobuf
+        // (registration id, prekey ids): tamper inside the signed message itself.
+        let inner = if kind == "pkmsg" {
+            inner_message_range(&ct)
         } else {
-            at.min(ct.len() - 1)
+            0..ct.len()
         };
-        ct[i] ^= 0x01; // the last byte is inside the 8-byte MAC
+        let i = match at {
+            0 => 0,
+            usize::MAX => inner.end - 1, // the last byte of the 8-byte MAC
+            n => inner.start + n,
+        };
+        // Byte 0 is the version byte; only its high nibble is read, so change the
+        // version itself (3 -> 2 is refused).
+        ct[i] ^= if i == 0 { 0x10 } else { 0x01 };
         let id = format!("T{i}");
         let (ev, replies) =
             handle_message(&stanza(&id, PEER_DEV, None, (kind, ct)), &mut ours, "100").await;
