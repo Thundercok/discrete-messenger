@@ -165,6 +165,8 @@ Messenger's 1:1 chats (and some groups) are end-to-end encrypted. The connector 
 | `DM_NOTIFY=1` / `DM_BELL=1` | Desktop notification or terminal bell in TUI |
 | `DM_READ_RECEIPTS=0` | Disable sending read receipts |
 
+On/off settings (`DM_NOTIFY`, `DM_BELL`, `DM_READ_RECEIPTS`) take `1`/`0`, `true`/`false`, `yes`/`no` or `on`/`off`.
+
 Diagnostics and maintenance:
 ```sh
 ./discreet-messenger doctor   # toolchain, browser, session check, log summary (no secrets)

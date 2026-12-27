@@ -152,6 +152,22 @@ pub fn log_path(platform: Platform) -> Option<PathBuf> {
     )))
 }
 
+/// An on/off setting such as `DM_BELL`: 0/false/no/off and 1/true/yes/on in any case;
+/// unset, empty or anything else keeps `default`. Only "0" and "1" used to count, so
+/// `DM_READ_RECEIPTS=false` still sent read receipts (aio-messenger-cli 3c09407).
+pub fn switch(value: Option<&str>, default: bool) -> bool {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("0" | "false" | "no" | "off") => false,
+        Some("1" | "true" | "yes" | "on") => true,
+        _ => default,
+    }
+}
+
+/// `switch` on the setting `name` (`DM_<name>`, else `AIO_<name>`).
+pub fn setting_switch(name: &str, default: bool) -> bool {
+    switch(crate::settings::var(name).as_deref(), default)
+}
+
 /// `$DM_PINS`, else `$XDG_CONFIG_HOME/discreet-messenger/pins.json`, else
 /// `~/.config/discreet-messenger/pins.json`: the ids of pinned chats, nothing else.
 pub fn pins_path() -> Option<PathBuf> {
@@ -195,7 +211,16 @@ pub fn save_pins(path: &std::path::Path, pins: &HashSet<String>) -> io::Result<(
         std::fs::create_dir_all(dir)?;
     }
     let json = serde_json::to_string(&ids).map_err(io::Error::other)?;
-    std::fs::write(path, json)
+    // Written beside it and renamed over it: a crash mid-write left a cut file, which loads
+    // as no pins at all.
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".tmp-{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let written = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// Keeps one previous log (`<name>.1`) once the log passes `max` bytes.
@@ -267,7 +292,7 @@ impl Direct {
             notice: None,
             was_down: false,
             read_marks: HashMap::new(),
-            read_receipts: crate::settings::var("READ_RECEIPTS").is_none_or(|v| v != "0"),
+            read_receipts: setting_switch("READ_RECEIPTS", true),
             connector_commands: Vec::new(),
             typing_sent: None,
         }
@@ -1296,6 +1321,36 @@ pub fn fetch_media(url: &str, name: &str) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn switches_take_the_usual_spellings() {
+        for off in ["0", "false", "FALSE", "no", "Off", " off "] {
+            assert!(!switch(Some(off), true), "{off}");
+        }
+        for on in ["1", "true", "Yes", "ON"] {
+            assert!(switch(Some(on), false), "{on}");
+        }
+        for unclear in [None, Some(""), Some("maybe"), Some("2")] {
+            assert!(
+                switch(unclear, true) && !switch(unclear, false),
+                "{unclear:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pins_are_replaced_whole_and_leave_nothing_beside_them() {
+        let dir = std::env::temp_dir().join(format!("dm-pins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("cfg/pins.json");
+        let pins: HashSet<String> = ["messenger:2".to_string(), "messenger:1".to_string()].into();
+        save_pins(&path, &pins).unwrap();
+        save_pins(&path, &pins).unwrap();
+        assert_eq!(load_pins(&path), pins);
+        let names: Vec<_> = std::fs::read_dir(dir.join("cfg")).unwrap().collect();
+        assert_eq!(names.len(), 1, "{names:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn tests_never_read_the_users_pins_or_log() {
         assert_eq!(pins_path(), None);

@@ -4,11 +4,11 @@
 /// `DM_NOTIFY=1`: a desktop notification through the terminal (OSC 9: iTerm2, kitty,
 /// WezTerm, Ghostty). Off by default: other terminals may print it or ignore it.
 pub(super) fn notify_enabled() -> bool {
-    crate::settings::var("NOTIFY").is_some_and(|v| v == "1")
+    crate::direct::setting_switch("NOTIFY", false)
 }
 
 pub(super) fn bell_enabled() -> bool {
-    crate::settings::var("BELL").is_none_or(|v| v != "0")
+    crate::direct::setting_switch("BELL", true)
 }
 
 pub(super) fn open_path(path: &std::path::Path) {
