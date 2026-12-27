@@ -22,7 +22,9 @@ ensure_built() {
     # --manifest-path alone rustup picks the toolchain from the caller's directory.
     # Only a build that does something is shown: the "Finished" line of a no-op build would
     # be left above the docked TUI on every start. A failed build still fails (pipefail).
-    (cd "${manifest:h}" && cargo build --release 2>&1) | sed '/^ *Finished /d' >&2
+    # --color never: with CARGO_TERM_COLOR=always the line starts with escape codes and
+    # the filter would miss it.
+    (cd "${manifest:h}" && cargo build --release --color never 2>&1) | sed '/^ *Finished /d' >&2
   elif [[ ! -x "$bin" ]]; then
     echo "discreet-messenger: Rust's cargo is needed to build ${bin:t}; install it from https://rustup.rs" >&2
     exit 1

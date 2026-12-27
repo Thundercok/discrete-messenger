@@ -54,6 +54,9 @@ if command -v zsh >/dev/null 2>&1; then
   # Once built, starting prints nothing of cargo's (it would sit above the docked TUI).
   out=$(DM_MESSENGER_SESSION="$tmp/session.json" zsh "$L" path 2>&1)
   [ "$out" = "$tmp/session.json" ] || { echo "launcher printed: $out"; exit 1; }
+  # Same with cargo told to colour its output (CI runners and some shells set this).
+  out=$(CARGO_TERM_COLOR=always DM_MESSENGER_SESSION="$tmp/session.json" zsh "$L" path 2>&1)
+  [ "$out" = "$tmp/session.json" ] || { echo "launcher printed with CARGO_TERM_COLOR=always: $out"; exit 1; }
   # The old AIO_ names still work.
   out=$(AIO_MESSENGER_SESSION="$tmp/s.json" HOME="$tmp" zsh "$L" path 2>&1)
   [ "$out" = "$tmp/s.json" ] || { echo "AIO_MESSENGER_SESSION fallback printed: $out"; exit 1; }
