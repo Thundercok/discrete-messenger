@@ -466,7 +466,7 @@ fn serve_file(mut stream: TcpStream, root: &Path) -> io::Result<()> {
         respond(method, target, root)
     };
     let mut out = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nReferrer-Policy: no-referrer\r\n",
         reply.status,
         reason(reply.status),
         reply.content_type,
@@ -645,6 +645,8 @@ mod tests {
         assert_eq!(body, "<h1>sheet</h1>");
         assert!(head.contains("Content-Type: text/html"), "{head}");
         assert!(head.contains("Cache-Control: no-store"), "{head}");
+        assert!(head.contains("X-Frame-Options: DENY"), "{head}");
+        assert!(head.contains("frame-ancestors 'none'"), "{head}");
         let (status, head, body) = get(r.port, "/assets/app.js?v=2");
         assert_eq!(status, 200, "{head}");
         assert_eq!(body, "let a = 1;");
