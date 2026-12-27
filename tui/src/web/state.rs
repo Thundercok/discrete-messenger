@@ -617,8 +617,8 @@ impl Bridge {
                     open_changed |= self.open.as_deref() == Some(chat.as_str());
                     out.push(error(Code::SendFailed, why, Some(&chat)));
                 }
-                AppEvent::Incoming(c) => {
-                    if let Some(message) = self.newest_from_others(p, &c) {
+                AppEvent::Incoming(c, id) => {
+                    if let Some(message) = self.arrived(p, &c, &id) {
                         out.push(ServerMsg::Incoming {
                             chat: rid(&c),
                             message,
@@ -804,10 +804,17 @@ impl Bridge {
         })
     }
 
-    fn newest_from_others(&self, p: Platform, id: &ConversationId) -> Option<Msg> {
+    /// The message that just arrived, as stored (not the chat's newest: a late message is
+    /// older than ones already shown). None when the store no longer holds it.
+    fn arrived(&self, p: Platform, chat: &ConversationId, id: &MessageId) -> Option<Msg> {
         let d = self.connectors.get(p)?;
-        let m = d.store.messages(id).iter().rev().find(|m| !m.from_me)?;
-        Some(to_msg(d, id, m))
+        let m = d
+            .store
+            .messages(chat)
+            .iter()
+            .rev()
+            .find(|m| &m.id == id && !m.from_me)?;
+        Some(to_msg(d, chat, m))
     }
 
     /// Sends who is typing in the open chat when that changed.
@@ -1411,6 +1418,45 @@ echo '{{"v":1,"event":"received","message":{{"id":"mid.9","conversation":"2","se
         assert!(
             messages_of(&got, "messenger:2").is_none(),
             "messages only for the open chat"
+        );
+        drop(b);
+        let _ = std::fs::remove_file(log);
+    }
+
+    #[test]
+    fn each_incoming_frame_carries_the_message_that_arrived() {
+        // A late message (older time) arriving after a newer one used to be reported as the
+        // newer one again: the frame carried the chat's newest message from others.
+        let log = temp("web-incoming-late");
+        let body = format!(
+            r#"echo '{{"v":1,"event":"status","status":"connected"}}'
+echo '{{"v":1,"event":"conversations","conversations":[{{"id":"2","title":"Nhóm","participants":[{{"id":"8","name":"Minh"}}],"last_activity_ms":5,"capabilities":{CAPS}}}]}}'
+echo '{{"v":1,"event":"received","message":{{"id":"mid.10","conversation":"2","sender":{{"id":"8","name":"Minh"}},"ts_ms":30,"content":{{"type":"text","text":"mới"}}}}}}'
+echo '{{"v":1,"event":"received","message":{{"id":"mid.9","conversation":"2","sender":{{"id":"8","name":"Minh"}},"ts_ms":20,"content":{{"type":"text","text":"muộn"}}}}}}'
+{}"#,
+            command_loop(&log, "")
+        );
+        let mut b = bridge(script(Platform::Messenger, &body), None);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut incoming = Vec::new();
+        while incoming.len() < 2 {
+            for m in b.poll() {
+                if let ServerMsg::Incoming { message, .. } = m {
+                    incoming.push((message.id, message.text));
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "two incoming frames: {incoming:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            incoming,
+            vec![
+                ("mid.10".to_string(), "mới".to_string()),
+                ("mid.9".to_string(), "muộn".to_string())
+            ]
         );
         drop(b);
         let _ = std::fs::remove_file(log);

@@ -64,8 +64,8 @@ pub enum AppEvent {
     /// New messages in a conversation: live, history, or a send that settled.
     MessageReceived(ConversationId),
     MessageSent(SendResult),
-    /// A new message from someone else arrived live (not history, not an edit).
-    Incoming(ConversationId),
+    /// A new message from someone else arrived live (not history, not an edit): its chat and id.
+    Incoming(ConversationId, MessageId),
     /// The connector stopped and will be started again after this long.
     Restarting(Duration),
     /// A reaction, edit or unsend did not go through.
@@ -594,7 +594,7 @@ impl Direct {
                 let is_list = matches!(ev, ConnectorEvent::Conversations { .. });
                 let incoming = match &ev {
                     ConnectorEvent::Received(m) if !m.from_me && !m.edited => {
-                        Some(m.conversation_id.clone())
+                        Some((m.conversation_id.clone(), m.id.clone()))
                     }
                     _ => None,
                 };
@@ -605,8 +605,8 @@ impl Direct {
                         .conversation(c)
                         .is_some_and(|c| c.muted_at(now_ms))
                 };
-                if let Some(c) = incoming.filter(|c| !changes.is_empty() && !muted(c)) {
-                    out.push((at, AppEvent::Incoming(c)));
+                if let Some((c, id)) = incoming.filter(|(c, _)| !changes.is_empty() && !muted(c)) {
+                    out.push((at, AppEvent::Incoming(c, id)));
                 }
                 if refresh.is_some() {
                     // Messages sent while the connection was down are not replayed: ask
@@ -1782,14 +1782,17 @@ mod tests {
         ev(&tx, ConnectorEvent::Received(plain("m1")));
         let got: Vec<AppEvent> = d.poll().into_iter().map(|(_, e)| e).collect();
         assert!(
-            got.contains(&AppEvent::Incoming(ConversationId("1".into()))),
+            got.contains(&AppEvent::Incoming(
+                ConversationId("1".into()),
+                MessageId("m1".into())
+            )),
             "{got:?}"
         );
         ev(&tx, ConnectorEvent::Received(plain("m1")));
         assert!(
             !d.poll()
                 .iter()
-                .any(|(_, e)| matches!(e, AppEvent::Incoming(_))),
+                .any(|(_, e)| matches!(e, AppEvent::Incoming(..))),
             "duplicate"
         );
         let mut edit = plain("m1");
@@ -1799,7 +1802,7 @@ mod tests {
         assert!(
             !d.poll()
                 .iter()
-                .any(|(_, e)| matches!(e, AppEvent::Incoming(_))),
+                .any(|(_, e)| matches!(e, AppEvent::Incoming(..))),
             "edit"
         );
     }
@@ -1822,7 +1825,7 @@ mod tests {
             ev(tx, ConnectorEvent::Received(plain(id)));
             d.poll()
                 .iter()
-                .any(|(_, e)| matches!(e, AppEvent::Incoming(_)))
+                .any(|(_, e)| matches!(e, AppEvent::Incoming(..)))
         };
         assert!(!rings(&mut d, &tx, -1, "m1"), "muted until turned off");
         assert!(

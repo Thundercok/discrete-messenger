@@ -164,7 +164,7 @@ impl App {
                     self.status = format!("Not sent: {error}");
                     touched.push(rid(p, &conversation));
                 }
-                AppEvent::Incoming(c) => {
+                AppEvent::Incoming(c, _) => {
                     let c = rid(p, &c);
                     let here = self.current_room.as_deref() == Some(c.as_str());
                     if here && self.scroll_from_bottom > 0 {
