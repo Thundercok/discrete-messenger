@@ -41,37 +41,29 @@ impl MsgStore {
         dir.join(format!("{}.jsonl", h16(conversation)))
     }
 
-    /// The chat's messages, read from disk the first time. Unreadable lines are skipped.
-    fn chat(&mut self, conversation: &str) -> &mut Vec<WireMessage> {
-        let dir = self.dir.clone();
-        self.chats
-            .entry(conversation.to_owned())
-            .or_insert_with(|| {
-                let Some(dir) = dir else {
-                    return Vec::new();
-                };
-                let Ok(raw) = fs::read_to_string(Self::file(&dir, conversation)) else {
-                    return Vec::new();
-                };
-                let mut skipped = 0;
-                let mut msgs: Vec<WireMessage> = raw
-                    .lines()
-                    .filter(|l| !l.trim().is_empty())
-                    .filter_map(|l| {
-                        let m = serde_json::from_str(l).ok();
-                        skipped += usize::from(m.is_none());
-                        m
-                    })
-                    .collect();
-                if skipped > 0 {
-                    elog!(
-                        "skipped {skipped} unreadable stored messages in chat {}",
-                        h8(conversation)
-                    );
-                }
-                sort(&mut msgs);
-                msgs
-            })
+    /// The chat's messages, read from disk the first time. Unreadable lines (bad JSON, bytes
+    /// that are not UTF-8) are skipped. `None` when the file exists but cannot be read now:
+    /// nothing is cached, so a later call tries again, and nothing may overwrite it.
+    fn chat(&mut self, conversation: &str) -> Option<&mut Vec<WireMessage>> {
+        if !self.chats.contains_key(conversation) {
+            let msgs = match &self.dir {
+                None => Vec::new(),
+                Some(dir) => match fs::read(Self::file(dir, conversation)) {
+                    Ok(raw) => parse(&String::from_utf8_lossy(&raw), conversation),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                    Err(e) => {
+                        elog!(
+                            "cannot read stored messages of chat {}: {}",
+                            h8(conversation),
+                            e.kind()
+                        );
+                        return None;
+                    }
+                },
+            };
+            self.chats.insert(conversation.to_owned(), msgs);
+        }
+        self.chats.get_mut(conversation)
     }
 
     /// Adds or replaces (same id) a message, keeps the newest `KEEP` and rewrites the chat's
@@ -80,7 +72,9 @@ impl MsgStore {
         let Some(dir) = self.dir.clone() else {
             return Ok(());
         };
-        let chat = self.chat(&msg.conversation);
+        let Some(chat) = self.chat(&msg.conversation) else {
+            return Err("stored messages of this chat cannot be read; not overwritten".into());
+        };
         match chat.iter_mut().find(|m| m.id == msg.id) {
             Some(old) => *old = msg.clone(),
             None => chat.push(msg.clone()),
@@ -104,7 +98,10 @@ impl MsgStore {
 
     pub fn get(&mut self, conversation: &str, id: &str) -> Option<WireMessage> {
         self.dir.as_ref()?;
-        self.chat(conversation).iter().find(|m| m.id == id).cloned()
+        self.chat(conversation)?
+            .iter()
+            .find(|m| m.id == id)
+            .cloned()
     }
 
     /// Up to `limit` messages older than `before_ms` (all when `None`), oldest first, and
@@ -117,7 +114,9 @@ impl MsgStore {
         before_ms: Option<i64>,
         limit: usize,
     ) -> (Vec<WireMessage>, bool) {
-        let chat = self.chat(conversation);
+        let Some(chat) = self.chat(conversation) else {
+            return (Vec::new(), true);
+        };
         let end = before_ms.map_or(chat.len(), |b| chat.partition_point(|m| m.ts_ms < b));
         let mut start = end.saturating_sub(limit);
         while start > 0 && start < end && chat[start - 1].ts_ms == chat[start].ts_ms {
@@ -125,6 +124,28 @@ impl MsgStore {
         }
         (chat[start..end].to_vec(), start == 0)
     }
+}
+
+/// Stored lines, oldest first; lines that do not parse are skipped and counted in the log.
+fn parse(raw: &str, conversation: &str) -> Vec<WireMessage> {
+    let mut skipped = 0;
+    let mut msgs: Vec<WireMessage> = raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| {
+            let m = serde_json::from_str(l).ok();
+            skipped += usize::from(m.is_none());
+            m
+        })
+        .collect();
+    if skipped > 0 {
+        elog!(
+            "skipped {skipped} unreadable stored messages in chat {}",
+            h8(conversation)
+        );
+    }
+    sort(&mut msgs);
+    msgs
 }
 
 fn sort(msgs: &mut [WireMessage]) {
@@ -250,6 +271,33 @@ mod tests {
         seen.sort();
         seen.dedup();
         assert_eq!(seen, ["m0", "m1", "m2", "m3", "m4", "m5"]);
+    }
+
+    /// One line with bytes that are not UTF-8 (a damaged disk block, an editor) is skipped
+    /// like any unreadable line; it used to make the whole file read as empty, and the next
+    /// message then rewrote the file with itself alone.
+    #[test]
+    fn a_line_that_is_not_utf8_costs_only_that_line() {
+        let root = tempdir("msgstore");
+        let mut s = MsgStore::open(&root, "100");
+        s.put(&msg("7", 1)).unwrap();
+        s.put(&msg("7", 2)).unwrap();
+        let file = MsgStore::file(&root.join(crate::e2ee::h16("100")), "7");
+        let mut raw = std::fs::read(&file).unwrap();
+        raw.extend_from_slice(b"{\"id\":\"m3\",\xff\xfe}\n");
+        std::fs::write(&file, raw).unwrap();
+
+        let mut s = MsgStore::open(&root, "100");
+        s.put(&msg("7", 4)).unwrap();
+        let ids: Vec<String> = s.page("7", None, 10).0.into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["m1", "m2", "m4"]);
+        let ids: Vec<String> = MsgStore::open(&root, "100")
+            .page("7", None, 10)
+            .0
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(ids, ["m1", "m2", "m4"], "kept on disk too");
     }
 
     #[test]
