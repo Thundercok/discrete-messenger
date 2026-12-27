@@ -220,7 +220,8 @@ usage: $SELF [command]
   $SELF -s [CHAT]           the same, full screen (-l 16: a taller dock, 6-24 lines)
   $SELF web [--port N]      the same in the browser (Ctrl+C stops)
   $SELF doctor              setup and sign-in report for bug reports (no secrets)
-  $SELF logout [--force]    remove the encrypted-chat device, then delete the session
+  $SELF logout [--force]    remove the encrypted-chat device, then delete the session,
+                            keys and the sign-in browser profile
   $SELF setup-e2ee          set up encrypted chats (once; login offers it)
   login, logout, check and path take a platform first (default messenger; the only one yet)
   $SELF --help              this text; $SELF -- --help for the TUI's own options and keys
