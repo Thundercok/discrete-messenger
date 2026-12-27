@@ -17,6 +17,7 @@ import {
   SunIcon,
 } from './icons';
 import { TypingController } from '../utils/typing';
+import { filterChatsByLabel } from '../utils/vietnameseSearch';
 import './normal.css';
 import type { Chat, Message, NormalViewProps } from './types';
 
@@ -239,11 +240,7 @@ export function NormalView(props: NormalViewProps) {
   }, [chats]);
 
   const filteredChats = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) {
-      return chats;
-    }
-    return chats.filter((chat) => getChatLabel(chat).toLowerCase().includes(q));
+    return filterChatsByLabel(chats, searchQuery, getChatLabel);
   }, [chats, searchQuery, getChatLabel]);
 
   const threadMessages = useMemo(() => {

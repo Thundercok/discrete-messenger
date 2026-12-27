@@ -88,3 +88,16 @@ export function vietnameseStartsWith(target: string, query: string): boolean {
   }
   return true;
 }
+
+/**
+ * The chats whose label contains `query`, by `vietnameseIncludes`: the chat list
+ * search of every view finds "Đức" by "duc", like the chat picker and the sheet.
+ */
+export function filterChatsByLabel<T>(
+  chats: T[],
+  query: string,
+  label: (chat: T) => string,
+): T[] {
+  if (!query.trim()) return chats;
+  return chats.filter((chat) => vietnameseIncludes(label(chat), query));
+}
