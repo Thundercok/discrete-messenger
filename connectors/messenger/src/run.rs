@@ -256,17 +256,18 @@ impl Encrypted {
     }
 
     /// Loads the page again for a fresh key and hands it to the link, retrying until that
-    /// works or the link is gone. The page load sets no cookies, so there is no rotation to save.
+    /// works or the link is gone. Cookies this page load rotates are not saved here (it runs
+    /// beside the connection and holds a copy of the jar); the next reconnect's load saves them.
     fn refresh(&self) {
         let (Some(link), Some(start)) = (&self.link, &self.start) else {
             return;
         };
         let tx = link.cmds.clone();
         let web = start.web.clone();
-        let jar = start.jar.clone();
+        let mut jar = start.jar.clone();
         tokio::spawn(async move {
             loop {
-                match tokio::time::timeout(AUTH_TIMEOUT, web.home(&jar)).await {
+                match tokio::time::timeout(AUTH_TIMEOUT, web.home(&mut jar)).await {
                     Ok(Ok(crate::web::Home {
                         e2ee: Some(auth), ..
                     })) => {
@@ -527,7 +528,26 @@ async fn keep_connected(
     }
 }
 
+/// Opens a connection, then saves whatever cookies Meta rotated on the way (page, snapshots
+/// and gateway alike), also when the attempt failed for a transient reason: the rotated
+/// ones may be the only valid ones now. Not after a sign-out, which may only have deleted.
 async fn connect(
+    web: &Web,
+    session: &mut Session,
+    engine: &mut Engine,
+) -> Result<(Socket, Option<E2eeAuth>), ConnectError> {
+    let before = session.jar.to_json();
+    let result = open(web, session, engine).await;
+    if !matches!(result, Err(ConnectError::NeedsUser(..))) && session.jar.to_json() != before {
+        match session::save_rotation(session) {
+            Ok(()) => diag!("saved rotated cookies"),
+            Err(e) => diag!("rotated cookies not saved: {e}"),
+        }
+    }
+    result
+}
+
+async fn open(
     web: &Web,
     session: &mut Session,
     engine: &mut Engine,
@@ -538,7 +558,7 @@ async fn connect(
         config,
         e2ee: auth,
     } = web
-        .home(&session.jar)
+        .home(&mut session.jar)
         .await
         .map_err(|e| ConnectError::Transient(e.to_string()))?;
     let page_ms = t.elapsed().as_millis();
@@ -580,7 +600,7 @@ async fn connect(
             continue;
         }
         let steps = web
-            .snapshot(&session.jar, &config, preloader)
+            .snapshot(&mut session.jar, &config, preloader)
             .await
             .map_err(|e| ConnectError::Transient(e.to_string()))?;
         engine.snapshot(&steps, group);
@@ -598,7 +618,6 @@ async fn connect(
     }
 
     let t = Instant::now();
-    let before = session.jar.to_json();
     let mut socket = Socket::connect(&config, &mut session.jar)
         .await
         .map_err(|e| match e {
@@ -621,12 +640,6 @@ async fn connect(
         t.elapsed().as_millis(),
         cursors.len()
     );
-    if session.jar.to_json() != before {
-        match session::save_rotation(session) {
-            Ok(()) => diag!("saved rotated cookies"),
-            Err(e) => diag!("rotated cookies not saved: {e}"),
-        }
-    }
     Ok((socket, auth))
 }
 

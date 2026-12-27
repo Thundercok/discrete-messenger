@@ -197,7 +197,9 @@ async fn setup_e2ee(path: &std::path::Path) -> i32 {
         Ok(w) => w,
         Err(e) => return fail(&format!("{e:#}")),
     };
-    let auth = match web.home(&s.jar).await {
+    // Cookies this load rotates are not saved: the next `run` loads the page again.
+    let mut jar = s.jar.clone();
+    let auth = match web.home(&mut jar).await {
         Ok(web::Home {
             e2ee: Some(auth), ..
         }) => auth,
@@ -268,7 +270,8 @@ async fn logout(path: &std::path::Path, force: bool) -> i32 {
     };
     let remove = async |store: &mut e2ee::store::Store| {
         let web = web::Web::new().map_err(|_| logout::Unremoved::Offline)?;
-        match web.home(&s.jar).await {
+        let mut jar = s.jar.clone();
+        match web.home(&mut jar).await {
             Ok(web::Home {
                 e2ee: Some(auth), ..
             }) => e2ee::link::remove_this_device(&auth, store).await,
@@ -299,7 +302,7 @@ async fn logout(path: &std::path::Path, force: bool) -> i32 {
 }
 
 async fn check(path: &std::path::Path) -> i32 {
-    let s = match session::load(path) {
+    let mut s = match session::load(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{e}");
@@ -317,8 +320,18 @@ async fn check(path: &std::path::Path) -> i32 {
         "{}",
         e2ee::register::describe(&e2ee_paths(path, &s.account), &s.account)
     );
-    match web.home(&s.jar).await {
+    let before = s.jar.to_json();
+    match web.home(&mut s.jar).await {
         Ok(web::Home { state, config, .. }) => {
+            // Cookies Meta rotated while answering are kept, as `run` keeps them.
+            // Only when no running app holds the session: that one saves its own.
+            if state == web::PageState::Active
+                && s.jar.to_json() != before
+                && let Ok(_lock) = session::lock(path)
+                && let Err(e) = session::save_rotation(&s)
+            {
+                eprintln!("rotated cookies not saved: {e}");
+            }
             println!(
                 "account {}: {} ({:?}{})",
                 s.account,
