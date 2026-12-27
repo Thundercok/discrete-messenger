@@ -706,12 +706,12 @@ impl Decoder {
     }
 }
 
-/// Reads lines and forwards decoded events until EOF. A line over `MAX_LINE` or not UTF-8 is
-/// reported by length and skipped (protocol: "reports it by length only and keeps going").
 /// What the reader thread hands over: the event and when its line was read, so the time
 /// from the connector to the screen can be measured.
 pub type Timed = (Instant, HostEvent);
 
+/// Reads lines and forwards decoded events until EOF. A line over `MAX_LINE` or not UTF-8 is
+/// reported by length and skipped (protocol: "reports it by length only and keeps going").
 pub fn pump<R: Read>(reader: R, tx: &Sender<Timed>) {
     let mut reader = BufReader::new(reader);
     let mut decoder = Decoder::default();
