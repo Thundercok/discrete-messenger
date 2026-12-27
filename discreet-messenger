@@ -228,8 +228,8 @@ usage: $SELF [command]
   $SELF --version           versions, for a bug report
 
 Environment: DM_MESSENGER_SESSION (session file, now $(session_file)),
-DM_CONNECTOR_LOG, DM_PINS, DM_CHROME, DM_NOTIFY, DM_BELL, DM_READ_RECEIPTS (the older AIO_
-names still work). README, section Settings, says what each does.
+DM_CONNECTOR_LOG, DM_PINS, DM_CHROME, DM_LOGIN_TIMEOUT, DM_NOTIFY, DM_BELL,
+DM_READ_RECEIPTS (the older AIO_ names still work). README, section Settings, says what each does.
 EOF
 }
 

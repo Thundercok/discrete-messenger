@@ -162,6 +162,7 @@ Messenger's 1:1 chats (and some groups) are end-to-end encrypted. The connector 
 | `DM_CONNECTOR_LOG` | Connector diagnostic log (default `~/.local/state/discreet-messenger/messenger-connector.log`) |
 | `DM_PINS` | Pinned chat IDs file (default `~/.config/discreet-messenger/pins.json`) |
 | `DM_CHROME` | Path to Chrome / Chromium / Brave binary for `login` |
+| `DM_LOGIN_TIMEOUT=600` | Seconds `login` waits for you to finish signing in (30 to 3600, default 300) |
 | `DM_NOTIFY=1` / `DM_BELL=1` | Desktop notification or terminal bell in TUI |
 | `DM_READ_RECEIPTS=0` | Disable sending read receipts |
 

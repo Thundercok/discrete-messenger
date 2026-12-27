@@ -53,7 +53,8 @@ pulling changes the next start picks them up; a build with nothing to do takes a
 `$XDG_DATA_HOME/discreet-messenger/messenger/chrome-profile`. You sign in yourself, including any two-factor
 step or security check; nothing is typed or clicked for you. When the browser holds a signed-in
 session, the command reads the cookies over Chrome's DevTools protocol, saves them and prints
-only the account id and the file path. It gives up after `$DM_LOGIN_TIMEOUT` seconds (300).
+only the account id and the file path. It gives up after `$DM_LOGIN_TIMEOUT` seconds: whole
+seconds from 30 to 3600, default 300; anything else (`10m`, `abc`) is refused.
 
 It never asks for a password or for cookies in the terminal, and takes no secret as an argument.
 
