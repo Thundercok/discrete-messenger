@@ -184,6 +184,37 @@ fn media_hint(n: usize) -> String {
     }
 }
 
+/// Draws a frame, then replaces every control character in it by its visible symbol.
+/// Other people's text (messages, names, chat titles) is drawn as given, and ratatui hands
+/// a control character to the terminal as is: ESC from a message would start an escape
+/// sequence there (OSC 52 sets the clipboard, others retitle or clear the screen).
+fn draw_safe<B: ratatui::backend::Backend>(
+    t: &mut Terminal<B>,
+    draw: impl FnOnce(&mut Frame),
+) -> io::Result<()> {
+    t.draw(|f| {
+        draw(f);
+        neutralize_controls(f.buffer_mut());
+    })
+    .map(|_| ())
+}
+
+/// Each cell holding a control character shows one visible symbol instead (␛ for ESC, ␇
+/// for BEL, ␡ for DEL, � for the C1 range), keeping the one column it was laid out in.
+fn neutralize_controls(buf: &mut ratatui::buffer::Buffer) {
+    for cell in buf.content.iter_mut() {
+        let Some(c) = cell.symbol().chars().find(|c| c.is_control()) else {
+            continue;
+        };
+        let shown = match c as u32 {
+            n @ 0..=0x1f => char::from_u32(0x2400 + n).unwrap_or('\u{fffd}'),
+            0x7f => '\u{2421}',
+            _ => '\u{fffd}',
+        };
+        cell.set_char(shown);
+    }
+}
+
 /// Wraps message lines to `width` columns, continuing each wrapped line at the same indent
 /// as its first row ("  " under a sender), breaking at spaces where it can. Every returned
 /// line fits, so the row count used for scrolling is exact: the terminal's own word wrap
@@ -462,7 +493,7 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
             sel = sel.min(vis.len() - 1);
         }
 
-        picker.draw(|f| {
+        draw_safe(&mut picker, |f| {
             let area = f.area();
             let rows = Layout::default()
                 .direction(Direction::Vertical)
@@ -759,7 +790,7 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
         }
 
         if redraw.due(changed, Instant::now()) {
-            terminal.draw(|f| {
+            draw_safe(&mut terminal, |f| {
                 let area = f.area();
                 let rows = Layout::default()
                     .direction(Direction::Vertical)
@@ -1394,7 +1425,7 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
         }
         ring_if_owed(app);
         if redraw.due(changed, Instant::now()) {
-            terminal.draw(|f| draw_fullscreen(f, app))?;
+            draw_safe(&mut terminal, |f| draw_fullscreen(f, app))?;
         }
 
         if event::poll(Duration::from_millis(80))? {
@@ -1870,6 +1901,39 @@ mod tests {
         assert_eq!(rows, [fam.repeat(3), fam.repeat(3)]);
 
         assert_eq!(truncate_chars(&"👍🏽".repeat(3), 4), "👍🏽…");
+    }
+
+    /// Text from other people (messages, names, chat titles) is drawn as given; a control
+    /// character in it went to the terminal as is, so a sender could write escape sequences
+    /// (OSC 52 sets the clipboard, others retitle or wipe the screen). Each one is drawn as
+    /// its visible symbol (␛, ␇) instead.
+    #[test]
+    fn control_characters_from_messages_never_reach_the_terminal() {
+        let mut app = test_app(false);
+        let hostile = "hi\x1b]52;c;aGk=\x07 \x1b[2J\rX\u{9b}31m";
+        app.current_room = Some("messenger:1".into());
+        app.messages.insert(
+            "messenger:1".into(),
+            vec![MsgEvent {
+                sender: "200\x1b]0;title\x07".into(),
+                ts_ms: 1_700_000_000_000,
+                msgtype: "m.text".into(),
+                body: hostile.into(),
+                url: None,
+            }],
+        );
+        app.input = "typed\x1b[31m".into();
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
+        draw_safe(&mut term, |f| draw_fullscreen(f, &mut app)).unwrap();
+        let screen: String = term
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(screen.contains("hi␛]52;c;aGk=␇"), "{screen}");
+        assert!(!screen.chars().any(|c| c.is_control()), "{screen:?}");
     }
 
     #[test]
