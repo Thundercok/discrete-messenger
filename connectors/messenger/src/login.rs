@@ -43,7 +43,7 @@ pub async fn run(path: &Path, replace: bool) -> Result<()> {
     }
     let chrome = find_chrome()?;
     let profile = profile_dir()?;
-    fs::create_dir_all(&profile).context("creating the browser profile directory")?;
+    make_private_dir(&profile).context("creating the browser profile directory")?;
     let mut child = launch(&chrome, &profile)?;
     eprintln!(
         "Sign in to Messenger in the Chrome window that opened. Waiting up to {} s.",
@@ -315,6 +315,31 @@ fn to_jar(cookies: &[Value]) -> Result<Jar> {
     Jar::from_json(&Value::Array(kept).to_string()).context("building the cookie jar")
 }
 
+/// The browser profile holds a signed-in Facebook and Messenger login: only its owner may
+/// open it. Folders made here are 0700, and a profile left by an older version is narrowed.
+fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+}
+
+/// Deletes the sign-in browser profile, which stays signed in to Facebook and Messenger
+/// after `login`. `Ok(false)`: there was none.
+pub fn forget_profile() -> Result<bool> {
+    remove_profile(&profile_dir()?)
+}
+
+fn remove_profile(dir: &Path) -> Result<bool> {
+    match fs::remove_dir_all(dir) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("removing {}", dir.display())),
+    }
+}
+
 /// `$XDG_DATA_HOME/discreet-messenger/messenger/chrome-profile`, else `~/.local/share/...`. The profile
 /// keeps the browser signed in, so a later `login --replace` may not need the password.
 pub fn profile_dir() -> Result<PathBuf> {
@@ -404,6 +429,26 @@ fn pick_chrome(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_browser_profile_is_private_and_removed_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("dm-profile-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let profile = base.join("discreet-messenger/messenger/chrome-profile");
+        make_private_dir(&profile).unwrap();
+        assert_eq!(mode(&profile), 0o700);
+        fs::set_permissions(&profile, fs::Permissions::from_mode(0o755)).unwrap();
+        make_private_dir(&profile).unwrap();
+        assert_eq!(mode(&profile), 0o700, "an older open profile is narrowed");
+        fs::create_dir_all(profile.join("Default")).unwrap();
+        fs::write(profile.join("Default/Cookies"), b"x").unwrap();
+        assert!(remove_profile(&profile).unwrap());
+        assert!(!profile.exists());
+        assert!(!remove_profile(&profile).unwrap());
+        fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn login_ends_by_saying_what_to_run_next() {

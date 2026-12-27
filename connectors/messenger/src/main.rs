@@ -24,7 +24,8 @@ commands:
   check             report whether the saved session is signed in
   setup-e2ee        set up encrypted chats (once; login offers it)
   logout [--force]  remove this app's encrypted-chat device from Messenger, then delete
-                    the keys, stored encrypted messages and saved session (Meta keeps the
+                    the keys, stored encrypted messages, saved session and the sign-in
+                    browser profile (Meta keeps the
                     browser login listed until you log it out in its own settings);
                     --force deletes even when the device cannot be removed
   path              print where the session is kept
@@ -86,24 +87,27 @@ async fn real_main() -> i32 {
         Some("logout") if path.exists() && session::load(&path).is_ok() => {
             logout(&path, force).await
         }
-        Some("logout") => match session::forget(&path) {
-            Ok(true) => {
-                println!(
-                    "removed {}; Meta still lists this login until you log it out in its own \
-                     security settings (the list of devices you're logged in on)",
-                    path.display()
-                );
-                0
-            }
-            Ok(false) => {
-                println!("no saved session at {}", path.display());
-                0
-            }
-            Err(e) => {
-                eprintln!("{e}");
-                1
-            }
-        },
+        Some("logout") => {
+            let code = match session::forget(&path) {
+                Ok(true) => {
+                    println!(
+                        "removed {}; Meta still lists this login until you log it out in its \
+                         own security settings (the list of devices you're logged in on)",
+                        path.display()
+                    );
+                    0
+                }
+                Ok(false) => {
+                    println!("no saved session at {}", path.display());
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            };
+            if forget_browser_profile() { code } else { 1 }
+        }
         Some("browser") => match login::find_chrome() {
             Ok(p) => {
                 println!("{}", p.display());
@@ -215,6 +219,22 @@ async fn setup_e2ee(path: &std::path::Path) -> i32 {
     }
 }
 
+/// Deletes the sign-in browser profile, which stays signed in to Facebook after `login`
+/// (deleting the session alone left that login on disk). False when it could not be removed.
+fn forget_browser_profile() -> bool {
+    match login::forget_profile() {
+        Ok(true) => {
+            println!("removed the sign-in browser profile, with the Facebook login it kept");
+            true
+        }
+        Ok(false) => true,
+        Err(e) => {
+            eprintln!("the sign-in browser profile was not removed: {e:#}");
+            false
+        }
+    }
+}
+
 /// `logout` of a readable session: the device first, then everything on disk.
 async fn logout(path: &std::path::Path, force: bool) -> i32 {
     let s = match session::load(path) {
@@ -258,11 +278,12 @@ async fn logout(path: &std::path::Path, force: bool) -> i32 {
             for l in lines {
                 println!("{l}");
             }
+            let profile_ok = forget_browser_profile();
             println!(
                 "Meta still lists this browser login until you log it out in its own security \
                  settings (the list of devices you're logged in on)"
             );
-            0
+            if profile_ok { 0 } else { 1 }
         }
         Err(e) => {
             eprintln!("{e}");
