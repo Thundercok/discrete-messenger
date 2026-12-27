@@ -16,6 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::protocol::frame::CloseFrame;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 
@@ -231,6 +233,10 @@ fn forbidden() -> ErrorResponse {
     r
 }
 
+/// Close code for a hello whose key is not this run's (a page from an earlier start of the
+/// bridge): the page stops reconnecting and asks for the new link. Says nothing of the key.
+pub const KEY_REFUSED: u16 = 4001;
+
 /// Upgrades the connection if it comes from the page this bridge served, then waits for
 /// the hello until `deadline`. The socket comes back non-blocking.
 fn authenticate(stream: TcpStream, ctx: &Ctx, deadline: Instant) -> Option<WebSocket<TcpStream>> {
@@ -248,6 +254,7 @@ fn authenticate(stream: TcpStream, ctx: &Ctx, deadline: Instant) -> Option<WebSo
         .max_frame_size(Some(MAX_MESSAGE));
     let mut ws = tungstenite::accept_hdr_with_config(stream, check, Some(config)).ok()?;
     let mut ok = false;
+    let mut wrong_key = false;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() || ws.get_mut().set_read_timeout(Some(left)).is_err() {
@@ -255,7 +262,9 @@ fn authenticate(stream: TcpStream, ctx: &Ctx, deadline: Instant) -> Option<WebSo
         }
         match ws.read() {
             Ok(Message::Text(t)) => {
-                ok = auth::hello_key(t.as_str()).is_some_and(|k| auth::key_ok(&k, &ctx.key));
+                let key = auth::hello_key(t.as_str());
+                ok = key.as_ref().is_some_and(|k| auth::key_ok(k, &ctx.key));
+                wrong_key = key.is_some() && !ok;
                 break;
             }
             Ok(Message::Ping(_) | Message::Pong(_)) => continue,
@@ -264,7 +273,11 @@ fn authenticate(stream: TcpStream, ctx: &Ctx, deadline: Instant) -> Option<WebSo
     }
     let stream = ws.get_mut();
     if !ok || stream.set_read_timeout(None).is_err() || stream.set_nonblocking(true).is_err() {
-        let _ = ws.close(None);
+        let frame = wrong_key.then(|| CloseFrame {
+            code: CloseCode::from(KEY_REFUSED),
+            reason: "key".into(),
+        });
+        let _ = ws.close(frame);
         let _ = ws.flush();
         return None;
     }
@@ -722,10 +735,17 @@ mod tests {
     fn rejects_wrong_key_and_slow_hello() {
         let r = start("key");
         let origin = own_origin(r.port);
-        // Wrong key.
+        // Wrong key: closed with the code that tells the page its link is stale.
         let mut ws = connect(r.port, Some(&origin)).unwrap();
         hello(&mut ws, &"0".repeat(64));
-        assert_eq!(kind(&next(&mut ws)), "<closed>");
+        let code = loop {
+            match ws.read() {
+                Ok(Message::Close(f)) => break f.map(|f| u16::from(f.code)),
+                Ok(_) => continue,
+                Err(_) => break None,
+            }
+        };
+        assert_eq!(code, Some(KEY_REFUSED));
         // Not a hello first.
         let mut ws = connect(r.port, Some(&origin)).unwrap();
         ws.send(Message::text(r#"{"type":"load_more_chats"}"#))

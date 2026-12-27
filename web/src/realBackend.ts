@@ -20,6 +20,10 @@ import {
 export const KEY_STORAGE_KEY = 'dm.key';
 export const NO_KEY_ERROR =
   'open the link printed by ./discreet-messenger web';
+export const STALE_KEY_ERROR =
+  "this page's link is from an earlier start of the web app: open the link ./discreet-messenger web printed last";
+/** Close code the bridge sends when the hello's key is not this run's (tui/src/web/server.rs). */
+export const KEY_REFUSED_CLOSE = 4001;
 
 export interface SocketLike {
   readonly readyState: number;
@@ -27,7 +31,7 @@ export interface SocketLike {
   close(): void;
   onopen: (() => void) | null;
   onmessage: ((ev: { data: string }) => void) | null;
-  onclose: (() => void) | null;
+  onclose: ((ev?: { code?: number }) => void) | null;
   onerror: (() => void) | null;
 }
 
@@ -113,6 +117,7 @@ export class RealBackend implements Backend {
   private wsUrl: string;
   private createSocket: (url: string) => SocketLike;
   private key: string | null;
+  private storage: KeyEnv['storage'];
   private openChatId: string | null = null;
   private reconnectDelayMs = 1000;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -124,27 +129,48 @@ export class RealBackend implements Backend {
     this.createSocket =
       opts.createSocket ?? ((url: string) => new WebSocket(url) as SocketLike);
 
-    const resolved = resolveKey(opts.keyEnv ?? defaultKeyEnv());
+    const env = opts.keyEnv ?? defaultKeyEnv();
+    const resolved = resolveKey(env);
     this.key = resolved.key;
+    this.storage = env.storage;
     this.hadKeyInUrl = resolved.hadKeyInUrl;
 
     if (!this.key) {
-      this.state = {
-        ...this.state,
-        wireConnection: 'signed_out',
-        connectionState: 'signed_out',
-        statusCode: 'bad_request',
-        statusText: NO_KEY_ERROR,
-        lastErrors: [
-          { ts: Date.now(), code: 'bad_request', text: NO_KEY_ERROR },
-        ],
-      };
+      this.showNoKey(NO_KEY_ERROR);
       return;
     }
 
     if (opts.autoConnect !== false) {
       this.connect();
     }
+  }
+
+  private showNoKey(text: string): void {
+    this.state = {
+      ...this.state,
+      wireConnection: 'signed_out',
+      connectionState: 'signed_out',
+      statusCode: 'bad_request',
+      statusText: text,
+      lastErrors: [
+        ...this.state.lastErrors,
+        { ts: Date.now(), code: 'bad_request', text },
+      ],
+    };
+  }
+
+  /** The bridge refused this page's key: it was restarted with a new one. Retrying cannot
+   * work, so stop and ask for the new link. */
+  private keyRefused(): void {
+    this.key = null;
+    this.openChatId = null;
+    try {
+      this.storage?.setItem(KEY_STORAGE_KEY, '');
+    } catch {
+      // sessionStorage may be disabled in strict environments
+    }
+    this.showNoKey(STALE_KEY_ERROR);
+    this.emit();
   }
 
   private emit(): void {
@@ -220,10 +246,14 @@ export class RealBackend implements Backend {
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (this.ws !== ws) return;
       this.ws = null;
       if (this.disposed || this.state.replaced) return;
+      if (ev?.code === KEY_REFUSED_CLOSE) {
+        this.keyRefused();
+        return;
+      }
       this.state = {
         ...this.state,
         wireConnection: 'offline',

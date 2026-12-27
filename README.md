@@ -122,7 +122,7 @@ Messenger's 1:1 chats (and some groups) are end-to-end encrypted. The connector 
 - **Single-holder session lock:** `session.json.lock` prevents the TUI and web app from fighting over the same Messenger session.
 - **Guarded local bridge:**
   - Binds `127.0.0.1` only (never `0.0.0.0`); the Vite dev server (`npm run dev`) does the same.
-  - WebSocket `/ws` enforces an exact `Origin: http://127.0.0.1:<port>` check and requires a constant-time verified 32-byte random key (`{"type":"hello","key":"..."}`) within 5 seconds.
+  - WebSocket `/ws` enforces an exact `Origin: http://127.0.0.1:<port>` check and requires a constant-time verified 32-byte random key (`{"type":"hello","key":"..."}`) within 5 seconds. A wrong key is closed with code 4001: a tab left open from an earlier start then stops retrying and asks for the new link.
   - The key travels only in `#k=` (stripped immediately via `history.replaceState` into `sessionStorage`); it is never written to a log file. The launcher prints the URL with the key once in your terminal.
   - Opening a second tab cleanly replaces the first (`replaced`), stopping reconnect loops.
   - Logs and errors never contain cookies, keys, tokens, or message plaintext.

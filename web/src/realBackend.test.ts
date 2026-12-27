@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { applyServerMsg, emptyBridgeState, type WireMsg } from './wire';
 import {
+  KEY_REFUSED_CLOSE,
   KEY_STORAGE_KEY,
   NO_KEY_ERROR,
   RealBackend,
+  STALE_KEY_ERROR,
   resolveKey,
   type SocketLike,
 } from './realBackend';
@@ -37,9 +39,9 @@ function makeFakeSocket() {
     receive(obj: unknown) {
       socket.onmessage?.({ data: JSON.stringify(obj) });
     },
-    drop() {
+    drop(code?: number) {
       (socket as { readyState: number }).readyState = 3;
-      socket.onclose?.();
+      socket.onclose?.(code === undefined ? undefined : { code });
     },
   };
 }
@@ -255,6 +257,57 @@ describe('applyServerMsg', () => {
     vi.advanceTimersByTime(60_000);
     expect(sockets).toHaveLength(1);
     backend.dispose();
+    vi.useRealTimers();
+  });
+
+  it('a_refused_key_stops_reconnecting_and_asks_for_the_new_link', () => {
+    vi.useFakeTimers();
+    const sockets: ReturnType<typeof makeFakeSocket>[] = [];
+    const storage = makeMemoryStorage();
+    storage.setItem(KEY_STORAGE_KEY, 'from-an-earlier-start');
+    const backend = new RealBackend({
+      wsUrl: 'ws://127.0.0.1:47913/ws',
+      createSocket: () => {
+        const s = makeFakeSocket();
+        sockets.push(s);
+        return s.socket;
+      },
+      keyEnv: {
+        hash: '',
+        search: '',
+        pathname: '/',
+        storage,
+        replaceState: () => {},
+      },
+    });
+    // An ordinary drop is retried…
+    sockets[0].open();
+    sockets[0].drop();
+    vi.advanceTimersByTime(1_000);
+    expect(sockets).toHaveLength(2);
+    // …a refused key is not: the bridge was restarted with a new one.
+    sockets[1].open();
+    sockets[1].drop(KEY_REFUSED_CLOSE);
+    vi.advanceTimersByTime(60_000);
+    expect(sockets).toHaveLength(2);
+    const snap = backend.getSnapshot();
+    expect(snap.connectionState).toBe('signed_out');
+    expect(snap.statusText).toBe(STALE_KEY_ERROR);
+    expect(backend.hasKey()).toBe(false);
+    expect(storage.getItem(KEY_STORAGE_KEY)).toBe('');
+    // A reload of this tab does not try the old key again.
+    const again = new RealBackend({
+      createSocket: () => {
+        throw new Error('must not connect');
+      },
+      keyEnv: { hash: '', search: '', pathname: '/', storage, replaceState: () => {} },
+    });
+    expect(again.getSnapshot().statusText).toBe(NO_KEY_ERROR);
+    void backend.reconnect();
+    vi.advanceTimersByTime(60_000);
+    expect(sockets).toHaveLength(2);
+    backend.dispose();
+    again.dispose();
     vi.useRealTimers();
   });
 
