@@ -448,9 +448,16 @@ export function applyServerMsg(
         [msg.message],
       );
       const existing = state.messagesByChat[msg.chat] ?? [];
-      const deduped = existing.some((m) => m.id === incoming.id)
-        ? existing.map((m) => (m.id === incoming.id ? incoming : m))
-        : [...existing, incoming];
+      let deduped: Message[];
+      if (existing.some((m) => m.id === incoming.id)) {
+        deduped = existing.map((m) => (m.id === incoming.id ? incoming : m));
+      } else {
+        // Late deliveries (offline backlog, a retried decrypt, another group member's slow
+        // device) go where their time puts them, not under newer messages.
+        let at = existing.length;
+        while (at > 0 && existing[at - 1].timestamp > incoming.timestamp) at -= 1;
+        deduped = [...existing.slice(0, at), incoming, ...existing.slice(at)];
+      }
       const chats = state.chats.map((c) =>
         c.id === msg.chat
           ? {

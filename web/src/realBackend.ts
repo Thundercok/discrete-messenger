@@ -194,13 +194,21 @@ export class RealBackend implements Backend {
       } catch {
         return;
       }
+      // A frame for a message already shown (a redelivery, or the bridge naming the newest
+      // message once per arrival) must not ring or notify again; a placeholder that turns
+      // into the real message may.
+      const alreadyShown =
+        parsed.type === 'incoming' &&
+        (this.state.messagesByChat[parsed.chat] ?? []).some(
+          (m) => m.id === parsed.message.id && !m.undecryptable,
+        );
       this.state = applyServerMsg(this.state, parsed);
       if (parsed.type === 'status' && parsed.connection === 'signed_out') {
         this.openChatId = null;
       }
       this.emit();
 
-      if (parsed.type === 'incoming') {
+      if (parsed.type === 'incoming' && !alreadyShown) {
         const chat = this.state.chats.find((c) => c.id === parsed.chat);
         const list = this.state.messagesByChat[parsed.chat] ?? [];
         const msg = list.find((m) => m.id === parsed.message.id);
