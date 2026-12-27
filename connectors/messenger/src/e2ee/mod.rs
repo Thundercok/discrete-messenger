@@ -18,6 +18,9 @@ pub mod send;
 pub mod socket;
 pub mod store;
 
+#[cfg(test)]
+mod edge_tests;
+
 use std::path::PathBuf;
 
 use armadillo::Outgoing;
