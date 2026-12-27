@@ -184,16 +184,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             decisionHandler(.allow)
             return
         }
-        if url.scheme == "about" || url.host == "127.0.0.1" {
+        // Only the bridge this app started loads in the window: its scheme, host and port.
+        let isBridge = url.scheme == "http" && url.host == "127.0.0.1"
+            && liveURL != nil && url.port == liveURL?.port
+        // blob: is what the page itself makes (saving an attachment).
+        if url.scheme == "about" || url.scheme == "blob" || isBridge {
             decisionHandler(.allow)
             return
         }
         if url.scheme == "http" || url.scheme == "https" {
             NSWorkspace.shared.open(url)
-            decisionHandler(.cancel)
-            return
         }
-        decisionHandler(.allow)
+        // file:, data:, custom app schemes and other local ports never load in the window.
+        decisionHandler(.cancel)
     }
 
     private func startBridge() {
