@@ -8,6 +8,11 @@ Every line carries `"v": 1`. A reader rejects a line with another version, inval
 unknown `event`/`cmd`, reports it by length only and keeps going. **Error texts never quote the
 line**, because a line may hold message text.
 
+A line over the limit is skipped the same way; nothing answers a command that was skipped, so
+discreet-messenger refuses a message or edit whose command would not fit, before it shows as
+sending (`tui/src/direct.rs`, `text_fits`). discreet-messenger itself reads event lines of up to
+8 MiB.
+
 The implementations are `tui/src/connector.rs` (host side) and
 `connectors/messenger/src/wire.rs` (connector side). Both test against the same file,
 [`connector-protocol/sample.jsonl`](connector-protocol/sample.jsonl), which the connector's
