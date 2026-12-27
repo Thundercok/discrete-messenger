@@ -1,6 +1,7 @@
 //! Editing the input line, @-completion and scrolling.
 
 use super::*;
+use unicode_segmentation::UnicodeSegmentation;
 
 impl App {
     // --- Input editing (with readline shortcuts) ---
@@ -155,23 +156,17 @@ impl App {
         }
     }
 
+    /// One letter or emoji back: a grapheme ("👍🏽", "e" with its marks), not one char.
     pub fn move_cursor_left(&mut self) {
-        if self.cursor_byte == 0 {
-            return;
-        }
         self.cursor_byte = self.input[..self.cursor_byte]
-            .char_indices()
-            .last()
-            .map(|(i, _)| i)
-            .unwrap_or(0);
+            .grapheme_indices(true)
+            .next_back()
+            .map_or(0, |(i, _)| i);
     }
 
     pub fn move_cursor_right(&mut self) {
-        if self.cursor_byte >= self.input.len() {
-            return;
-        }
-        if let Some(c) = self.input[self.cursor_byte..].chars().next() {
-            self.cursor_byte += c.len_utf8();
+        if let Some(g) = self.input[self.cursor_byte..].graphemes(true).next() {
+            self.cursor_byte += g.len();
         }
     }
 
@@ -271,6 +266,29 @@ mod tests {
         app.move_cursor_left();
         app.kill_to_start();
         assert_eq!(app.input, "ế");
+    }
+
+    /// ← and → step over a whole emoji ("👍🏽" is two chars, a ZWJ family five), so the
+    /// cursor never stops inside one and typing never splits it.
+    #[test]
+    fn arrows_step_over_whole_emoji() {
+        let mut app = test_app();
+        app.handle_paste("a👍🏽👨‍👩‍👧b");
+        app.move_cursor_left();
+        app.move_cursor_left();
+        assert_eq!(&app.input[app.cursor_byte..], "👨‍👩‍👧b");
+        app.move_cursor_left();
+        assert_eq!(&app.input[app.cursor_byte..], "👍🏽👨‍👩‍👧b");
+        app.move_cursor_right();
+        assert_eq!(&app.input[app.cursor_byte..], "👨‍👩‍👧b");
+        app.insert_char('x');
+        assert_eq!(app.input, "a👍🏽x👨‍👩‍👧b");
+        // A decomposed Vietnamese letter is one step too.
+        let mut app = test_app();
+        app.handle_paste("Nguye\u{302}\u{303}n");
+        app.move_cursor_left();
+        app.move_cursor_left();
+        assert_eq!(&app.input[app.cursor_byte..], "e\u{302}\u{303}n");
     }
 
     #[test]

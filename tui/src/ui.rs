@@ -23,7 +23,8 @@ use std::{
     io,
     time::{Duration, Instant},
 };
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::{
     app::{App, CommandAction, Focus, UiExit},
@@ -84,13 +85,13 @@ fn truncate_chars(s: &str, max: usize) -> String {
     }
     let mut out = String::new();
     let mut used = 0;
-    for c in s.chars() {
-        let w = UnicodeWidthChar::width(c).unwrap_or(0);
+    for g in s.graphemes(true) {
+        let w = cols(g);
         if used + w > max - 1 {
             break;
         }
         used += w;
-        out.push(c);
+        out.push_str(g);
     }
     out.push('…');
     out
@@ -99,23 +100,31 @@ fn truncate_chars(s: &str, max: usize) -> String {
 /// The part of the input line to show in `max` columns so the cursor (after `cursor`
 /// characters) stays in view, and the cursor's column within it.
 fn input_window(shown: &str, cursor: usize, max: usize) -> (String, usize) {
-    let chars: Vec<char> = shown.chars().collect();
-    let cursor = cursor.min(chars.len());
-    let w = |c: &char| UnicodeWidthChar::width(*c).unwrap_or(0);
+    // Whole graphemes, as ratatui draws them; the cursor (a char count) is after every
+    // grapheme that ends at or before it.
+    let gs: Vec<&str> = shown.graphemes(true).collect();
+    let mut chars = 0;
+    let cursor = gs
+        .iter()
+        .take_while(|g| {
+            chars += g.chars().count();
+            chars <= cursor
+        })
+        .count();
     let mut start = 0;
-    let mut before: usize = chars[..cursor].iter().map(w).sum();
+    let mut before: usize = gs[..cursor].iter().map(|g| cols(g)).sum();
     while before > max && start < cursor {
-        before -= w(&chars[start]);
+        before -= cols(gs[start]);
         start += 1;
     }
     let mut out = String::new();
     let mut used = 0;
-    for c in &chars[start..] {
-        if used + w(c) > max + 1 {
+    for g in &gs[start..] {
+        if used + cols(g) > max + 1 {
             break;
         }
-        used += w(c);
-        out.push(*c);
+        used += cols(g);
+        out.push_str(g);
     }
     (out, before)
 }
@@ -187,25 +196,26 @@ fn wrap_hanging(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
             out.push(line);
             continue;
         }
-        let cells: Vec<(char, Style)> = line
+        // Whole graphemes: an emoji sequence is never split across rows.
+        let cells: Vec<(&str, Style)> = line
             .spans
             .iter()
-            .flat_map(|sp| sp.content.chars().map(move |c| (c, sp.style)))
+            .flat_map(|sp| sp.content.graphemes(true).map(move |g| (g, sp.style)))
             .collect();
         let indent = cells
             .iter()
-            .take_while(|(c, _)| *c == ' ')
+            .take_while(|(c, _)| *c == " ")
             .count()
             .min(width / 2);
-        let mut rows: Vec<Vec<(char, Style)>> = vec![Vec::new()];
+        let mut rows: Vec<Vec<(&str, Style)>> = vec![Vec::new()];
         let mut used = 0;
         for &(c, st) in &cells {
-            let w = c.width().unwrap_or(0);
+            let w = cols(c);
             let row_start = if rows.len() == 1 { 0 } else { indent };
             if used + w > width && used > row_start {
                 let row = rows.last_mut().expect("one row");
                 // Carry the last word over when the row has a space after its indent.
-                let carried = match row.iter().rposition(|(ch, _)| *ch == ' ') {
+                let carried = match row.iter().rposition(|(ch, _)| *ch == " ") {
                     Some(i) if i >= row_start.max(indent) && i + 1 < row.len() => {
                         let tail = row.split_off(i + 1);
                         row.pop();
@@ -217,13 +227,13 @@ fn wrap_hanging(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
                     }
                     _ => Vec::new(),
                 };
-                let mut next: Vec<(char, Style)> =
-                    std::iter::repeat_n((' ', Style::default()), indent).collect();
+                let mut next: Vec<(&str, Style)> =
+                    std::iter::repeat_n((" ", Style::default()), indent).collect();
                 next.extend(carried);
-                used = next.iter().map(|(ch, _)| ch.width().unwrap_or(0)).sum();
+                used = next.iter().map(|(ch, _)| cols(ch)).sum();
                 rows.push(next);
             }
-            if c == ' ' && rows.len() > 1 && used == indent {
+            if c == " " && rows.len() > 1 && used == indent {
                 continue;
             }
             rows.last_mut().expect("one row").push((c, st));
@@ -233,7 +243,7 @@ fn wrap_hanging(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
             let mut spans: Vec<Span<'static>> = Vec::new();
             for (c, st) in row {
                 match spans.last_mut() {
-                    Some(last) if last.style == st => last.content.to_mut().push(c),
+                    Some(last) if last.style == st => last.content.to_mut().push_str(c),
                     _ => spans.push(Span::styled(c.to_string(), st)),
                 }
             }
@@ -1834,6 +1844,32 @@ mod tests {
         let (shown, col) = input_window("abcdef", 0, 3);
         assert_eq!((shown.as_str(), col), ("abcd", 0));
         assert_eq!(input_window("", 0, 5), (String::new(), 0));
+    }
+
+    /// ratatui lays text out by grapheme ("❤️" and "👍🏽" are two columns, a ZWJ family is
+    /// two); the cursor column, wrapping and cutting must count the same way, or the cursor
+    /// sits beside the text and emoji are split across rows.
+    #[test]
+    fn emoji_sequences_count_as_ratatui_draws_them() {
+        let drawn = |s: &str| Line::from(s.to_string()).width();
+        // Cursor at the end, counted in chars as App does.
+        for s in ["❤️ok", "👍🏽x", "👨‍👩‍👧 hi", "chào"] {
+            let (shown, col) = input_window(s, s.chars().count(), 40);
+            assert_eq!(shown, s);
+            assert_eq!(col, drawn(s), "{s:?}");
+        }
+        // Scrolled: the window starts on a whole emoji and the cursor stays in view.
+        let s = "👍🏽".repeat(10);
+        let (shown, col) = input_window(&s, s.chars().count(), 6);
+        assert!(shown.starts_with("👍🏽"), "{shown:?}");
+        assert!(col <= 6, "{col}");
+
+        let fam = "👨‍👩‍👧";
+        let rows = wrap_hanging(vec![Line::from(fam.repeat(6))], 6);
+        let rows: Vec<String> = rows.iter().map(|l| l.to_string()).collect();
+        assert_eq!(rows, [fam.repeat(3), fam.repeat(3)]);
+
+        assert_eq!(truncate_chars(&"👍🏽".repeat(3), 4), "👍🏽…");
     }
 
     #[test]
