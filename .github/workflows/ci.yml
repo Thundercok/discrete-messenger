@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  connector:
+    name: Messenger connector (Rust 1.100, edition 2024)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: connectors/messenger
+    steps:
+      - uses: actions/checkout@v4
+      # Matches connectors/messenger/rust-toolchain.toml (messenger-client needs 1.100).
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+      - run: cargo fmt --check
+      - run: cargo test --locked
+
+  tui:
+    name: TUI and web bridge (Rust stable)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --check
+      - run: cargo test --locked
+
+  web:
+    name: Web UI (Node 22)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
