@@ -560,3 +560,31 @@ describe('refused send', () => {
     backend.dispose();
   });
 });
+
+describe('a message too long for the connector', () => {
+  it('fails at once with its size instead of being sent', async () => {
+    const fake = makeFakeSocket();
+    const storage = makeMemoryStorage();
+    storage.setItem(KEY_STORAGE_KEY, 'abc123');
+    const backend = new RealBackend({
+      createSocket: () => fake.socket,
+      keyEnv: { hash: '', search: '', pathname: '/', storage, replaceState: () => {} },
+    });
+    fake.open();
+    // 400k "ở" is 1.2 MB: over the connector's 1 MiB command line (a frame over the
+    // bridge's 4 MiB would even close the socket, and the row would vanish on reconnect).
+    const long = 'ở'.repeat(400_000);
+    const row = await backend.sendMessage('messenger:1', long);
+    expect(row.status).toBe('failed');
+    expect(row.error ?? '').toMatch(/too long/);
+    expect(backend.getSnapshot().messagesByChat['messenger:1'][0].status).toBe('failed');
+    backend.editMessage('messenger:1', 'srv1', long);
+    expect(fake.sent).toHaveLength(1); // the hello only
+    const errors = backend.getSnapshot().lastErrors ?? [];
+    expect(errors[errors.length - 1].text).toMatch(/too long/);
+
+    await backend.sendMessage('messenger:1', 'ở'.repeat(1000));
+    expect(fake.sent).toHaveLength(2);
+    backend.dispose();
+  });
+});

@@ -26,6 +26,19 @@ export const STALE_KEY_ERROR =
 /** Close code the bridge sends when the hello's key is not this run's (tui/src/web/server.rs). */
 export const KEY_REFUSED_CLOSE = 4001;
 
+/** The connector drops a command line over 1 MiB without an answer
+ * (docs/connector-protocol.md); room is left for the ids around the text. */
+const MAX_COMMAND_BYTES = 1024 * 1024;
+
+/** Why `text` cannot be sent, when its command would not fit in one line; else null.
+ * Same rule and words as the TUI (tui/src/direct.rs, `text_fits`). */
+export function tooLongToSend(text: string): string | null {
+  const bytes = new TextEncoder().encode(JSON.stringify(text.trim())).length;
+  if (bytes + 4096 <= MAX_COMMAND_BYTES) return null;
+  const mb = (bytes / (1024 * 1024)).toFixed(1);
+  return `message too long to send (${mb} MB); split it into parts under about 1 MB`;
+}
+
 export interface SocketLike {
   readonly readyState: number;
   send(data: string): void;
@@ -380,16 +393,19 @@ export class RealBackend implements Backend {
     };
     this.emit();
 
-    const ok = this.sendFrame(
-      replyToId
-        ? { type: 'send', chat: chatId, local, text: rawText, reply_to: replyToId }
-        : { type: 'send', chat: chatId, local, text: rawText },
-    );
+    const tooLong = tooLongToSend(rawText);
+    const ok =
+      !tooLong &&
+      this.sendFrame(
+        replyToId
+          ? { type: 'send', chat: chatId, local, text: rawText, reply_to: replyToId }
+          : { type: 'send', chat: chatId, local, text: rawText },
+      );
     if (!ok) {
       const failed: Message = {
         ...optimistic,
         status: 'failed',
-        error: 'not connected',
+        error: tooLong ?? 'not connected',
       };
       this.state = {
         ...this.state,
@@ -444,6 +460,20 @@ export class RealBackend implements Backend {
   }
 
   public editMessage(chatId: string, messageId: string, newText: string): void {
+    const tooLong = tooLongToSend(newText);
+    if (tooLong) {
+      this.state = {
+        ...this.state,
+        lastErrors: pushError(this.state.lastErrors, {
+          ts: Date.now(),
+          code: 'refused',
+          text: tooLong,
+          chat: chatId,
+        }),
+      };
+      this.emit();
+      return;
+    }
     this.sendFrame({
       type: 'edit',
       chat: chatId,
