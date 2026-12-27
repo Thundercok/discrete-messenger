@@ -25,6 +25,42 @@ pub(super) fn open_path(path: &std::path::Path) {
         .spawn();
 }
 
+/// Extensions `/o` hands to the system opener: pictures, sound, video and documents that
+/// a viewer shows. A file this app downloads carries no quarantine mark, so macOS Gatekeeper
+/// does not ask before `open` runs it; anything else (`.terminal`, `.fileloc`, `.webloc`,
+/// `.pkg`, `.jar`, `.workflow`, `.desktop`, no extension, ...) is only shown in its folder.
+const OPENS_DIRECTLY: &[&str] = &[
+    "jpg", "jpeg", "png", "gif", "webp", "heic", "bmp", "mp4", "mov", "m4v", "webm", "mp3", "m4a",
+    "aac", "ogg", "opus", "wav", "pdf", "txt",
+];
+
+pub(super) fn opens_directly(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| OPENS_DIRECTLY.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Opens a downloaded attachment when its kind is in `OPENS_DIRECTLY`, else shows it in its
+/// folder (Finder selects it on macOS). True when it was opened.
+pub(super) fn open_download(path: &std::path::Path) -> bool {
+    if opens_directly(path) {
+        open_path(path);
+        return true;
+    }
+    if cfg!(target_os = "macos") {
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    } else if let Some(dir) = path.parent() {
+        open_path(dir);
+    }
+    false
+}
+
 /// The clipboard program of the machine the user sits at, if this runs on it: pbcopy on
 /// macOS, wl-copy or xclip on a Linux desktop, nothing over SSH (it would fill the server's).
 pub(super) fn clipboard_command(
@@ -74,6 +110,32 @@ pub(super) fn copy_locally(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_media_and_documents_are_opened_directly() {
+        use std::path::Path;
+        for ok in ["a.jpg", "b.PNG", "voice.m4a", "clip.mp4", "doc.pdf"] {
+            assert!(opens_directly(Path::new(ok)), "{ok}");
+        }
+        for bad in [
+            "x.terminal",
+            "x.fileloc",
+            "x.webloc",
+            "x.inetloc",
+            "x.command",
+            "x.pkg",
+            "x.jar",
+            "x.workflow",
+            "x.desktop",
+            "x.app",
+            "x.html",
+            "x.svg",
+            "noext",
+            "x.pdf.terminal",
+        ] {
+            assert!(!opens_directly(Path::new(bad)), "{bad}");
+        }
+    }
 
     #[cfg(unix)]
     #[test]

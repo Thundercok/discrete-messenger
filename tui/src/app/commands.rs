@@ -112,10 +112,15 @@ impl App {
                         std::thread::spawn(move || {
                             let msg = match direct::fetch_media(&url, &name) {
                                 Ok(path) => {
-                                    if open {
-                                        open_path(&path);
+                                    if open && !open_download(&path) {
+                                        format!(
+                                            "Saved {} (shown in its folder, not opened: open it \
+                                             yourself if you trust it)",
+                                            path.display()
+                                        )
+                                    } else {
+                                        format!("Saved {}", path.display())
                                     }
-                                    format!("Saved {}", path.display())
                                 }
                                 Err(e) => format!("Not saved: {e}"),
                             };
