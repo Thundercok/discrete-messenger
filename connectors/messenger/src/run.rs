@@ -49,7 +49,15 @@ pub fn backoff_for(attempt: u32) -> Duration {
 }
 
 macro_rules! diag {
-    ($($arg:tt)*) => { eprintln!("dm-messenger-connector: {}", format_args!($($arg)*)) };
+    ($($arg:tt)*) => { eprintln!("dm-messenger-connector: {}", one_line(&format!($($arg)*))) };
+}
+
+/// A log line as `doctor` and the TUI show it: errors can quote what a server sent, and a
+/// control character (ESC, a line break) would act on the terminal or forge another line.
+pub(crate) fn one_line(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
 }
 
 fn wall_us() -> i64 {
@@ -744,6 +752,15 @@ async fn idle(io: &mut Io, engine: &mut Engine, enc: &mut Encrypted) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_lines_stay_one_line_without_escapes() {
+        assert_eq!(
+            one_line("closed: \u{1b}]2;x\u{7}\nforged line"),
+            "closed: ?]2;x??forged line"
+        );
+        assert_eq!(one_line("chào 👋"), "chào 👋");
+    }
 
     #[test]
     fn a_connection_that_keeps_dropping_backs_off() {

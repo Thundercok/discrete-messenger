@@ -31,7 +31,7 @@ use socket::Jid;
 use sha2::{Digest, Sha256};
 
 macro_rules! elog {
-    ($($arg:tt)*) => { eprintln!("dm-messenger-connector: e2ee: {}", format_args!($($arg)*)) };
+    ($($arg:tt)*) => { eprintln!("dm-messenger-connector: e2ee: {}", crate::run::one_line(&format!($($arg)*))) };
 }
 pub(crate) use elog;
 
