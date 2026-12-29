@@ -51,6 +51,13 @@ if command -v zsh >/dev/null 2>&1; then
   mkdir "$tmp/bin" && printf '#!/bin/sh\n' >"$tmp/bin/chromium" && chmod +x "$tmp/bin/chromium"
   PATH="$tmp/bin:$PATH" DM_MESSENGER_SESSION="$tmp/session.json" DM_CONNECTOR_LOG="$tmp/connector.log" \
     zsh "$L" doctor 2>/dev/null | grep -q "^browser:   $tmp/bin/chromium (for login)"
+  # A build that fails still ends in a verdict: doctor is what a failed build needs.
+  printf '#!/bin/sh\necho "error: fake build failure" >&2\nexit 101\n' >"$tmp/bin/cargo" && chmod +x "$tmp/bin/cargo"
+  out=$(PATH="$tmp/bin:$PATH" DM_MESSENGER_SESSION="$tmp/session.json" DM_CONNECTOR_LOG="$tmp/connector.log" \
+    zsh "$L" doctor 2>&1) || { echo "doctor failed after a failed build: $out"; exit 1; }
+  printf '%s\n' "$out" | grep -q 'fake build failure'
+  printf '%s\n' "$out" | grep -q '^result:    the connector did not build from this checkout'
+  rm "$tmp/bin/cargo"
   # Once built, starting prints nothing of cargo's (it would sit above the docked TUI).
   out=$(DM_MESSENGER_SESSION="$tmp/session.json" zsh "$L" path 2>&1)
   [ "$out" = "$tmp/session.json" ] || { echo "launcher printed: $out"; exit 1; }
