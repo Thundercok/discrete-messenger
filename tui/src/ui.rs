@@ -625,6 +625,17 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
 
         if event::poll(Duration::from_millis(80))? {
             let ev = event::read()?;
+            // As in the docked view: after a resize, draw the picker afresh at the cursor.
+            if let Event::Resize(_, _) = ev {
+                picker.clear()?;
+                picker = Terminal::with_options(
+                    CrosstermBackend::new(io::stdout()),
+                    TerminalOptions {
+                        viewport: Viewport::Inline(app.inline_lines),
+                    },
+                )?;
+                continue;
+            }
             if let Event::Paste(text) = &ev {
                 let flat = text.replace(['\r', '\n'], " ");
                 app.filter.push_str(flat.trim());
@@ -910,6 +921,14 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
             match ev {
                 Event::FocusGained => app.focused = true,
                 Event::FocusLost => app.focused = false,
+                // The docked view is drawn where it started: after a resize the terminal has
+                // moved or reflowed those lines, and drawing there again left copies of the
+                // header and input in the scrollback. Start it afresh at the cursor instead.
+                Event::Resize(_, _) => {
+                    terminal.clear()?;
+                    terminal = new_inline_terminal(app.inline_lines)?;
+                    continue;
+                }
                 _ => {}
             }
             if let Event::Paste(text) = &ev {
